@@ -1,6 +1,8 @@
 # Changelog
 
-## [Unreleased]
+## [1.1.0] - 2026-11-29
+
+Local models work through the gateway. Models named `vllm/`, `ollama/`, `docker/` or `local/` reach the adapters that were already in `providers/`, with the same budgets, DLP, kill switch and audit as any hosted model, and a CI proof measures it. One change is Tatiana Mikhaleva's, #42: the dashboard says a 402 means the budget is spent.
 
 ### Added
 
