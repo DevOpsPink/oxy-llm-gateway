@@ -151,7 +151,7 @@ class OxyClient:
                             continue
 
                         if not raw_key.startswith("oxy_live_"):
-                             print(f"❌ [{role}] Invalid key format: {raw_key}")
+                             print(f"❌ [{role}] Invalid key format (expected the oxy_live_ prefix)")
                              continue
 
                         return {"token": token, "pid": data.get("project_id"), "key": raw_key, "email": email}

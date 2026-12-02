@@ -24,7 +24,7 @@ from typing import List, Dict, Optional
 from pathlib import Path
 
 import httpx
-from jinja2 import Environment, FileSystemLoader
+from jinja2 import Environment, FileSystemLoader, select_autoescape
 import structlog
 
 # Logging
@@ -40,7 +40,8 @@ SUPABASE_SERVICE_KEY = os.getenv("SUPABASE_SERVICE_KEY")
 
 # Email templates directory
 TEMPLATE_DIR = Path(__file__).parent.parent / "templates" / "dunning"
-template_env = Environment(loader=FileSystemLoader(str(TEMPLATE_DIR)))
+# The templates are HTML and carry the recipient's own name: escape every value.
+template_env = Environment(loader=FileSystemLoader(str(TEMPLATE_DIR)), autoescape=select_autoescape(["html"]))
 
 
 async def get_failed_payments_by_age(age_days: int) -> List[Dict]:

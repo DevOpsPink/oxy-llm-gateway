@@ -17,7 +17,10 @@ services:
       timeout: 5s
       retries: 10
     networks:
-      - default
+      default:
+        # The one name of it an MCP server may have (MCP_ALLOWED_HOSTS below):
+        # registering http://fake-provider:9000, its other name, must be refused.
+        aliases: [mcp-allowed]
 
   engine:
     environment:
@@ -33,6 +36,9 @@ services:
       VLLM_BASE_URL: http://fake-provider:9000
       LOCAL_PROMPT_PRICE_PER_MILLION: "1.00"
       LOCAL_COMPLETION_PRICE_PER_MILLION: "2.00"
+      # An MCP server on the stack's own network, named by the operator. Every
+      # other private address stays out (core/outbound_url.py, the mcp proof).
+      MCP_ALLOWED_HOSTS: mcp-allowed:9000
     depends_on:
       fake-provider:
         condition: service_healthy

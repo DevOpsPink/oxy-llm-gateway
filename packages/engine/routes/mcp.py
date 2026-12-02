@@ -33,7 +33,9 @@ import structlog
 
 from core import SUPABASE_KEY
 from core import log, resources, SUPABASE_URL, DLP_PATTERNS
-from dependencies import get_supabase_headers
+from dependencies import get_supabase_headers, require_org_admin
+from core.outbound_url import OutboundURLRefused, check_outbound_url, joined
+from core.notify_channels import SLACK_PREFIX
 import re
 
 # ============================================================================
@@ -228,7 +230,9 @@ async def send_approval_notification(
         
         # 2. Send Slack notification (if webhook configured)
         slack_webhook = await _get_org_setting(organization_id, "slack_webhook_url")
-        if slack_webhook:
+        # Only Slack's own webhook host, as for the alert channels: this URL is
+        # typed in by the organization, and the engine posts from inside the stack.
+        if slack_webhook and slack_webhook.startswith(SLACK_PREFIX):
             async with httpx.AsyncClient() as client:
                 await client.post(slack_webhook, json={
                     "text": f"🛡️ *Tool Approval Required*\n"
@@ -323,27 +327,32 @@ async def register_mcp_server(
     """
     organization_id = auth["organization_id"]
     user_id = auth["user_id"]
+    await require_org_admin(auth)
     
     log.info("mcp_server_registration_start", 
              organization_id=organization_id,
              server_url=registration.server_url)
     
+    # The engine fetches this URL from inside the stack: only a public address,
+    # or one the operator named in MCP_ALLOWED_HOSTS (core/outbound_url.py).
+    try:
+        pinned = await check_outbound_url(registration.server_url)
+    except OutboundURLRefused as e:
+        log.warning("mcp_server_url_refused", organization_id=organization_id, reason=str(e))
+        raise HTTPException(status_code=400, detail="MCP server URL not allowed: %s" % e)
+    
     # Validate MCP server is reachable
     try:
         async with httpx.AsyncClient() as client:
             # Try MCP discovery endpoint
-            response = await client.get(
-                f"{registration.server_url}/mcp/tools",
-                timeout=10.0,
-                headers={"Accept": "application/json"}
-            )
+            url, kwargs = joined(pinned, "/mcp/tools")
+            kwargs["headers"]["Accept"] = "application/json"
+            response = await client.get(url, timeout=10.0, **kwargs)
             
             if response.status_code == 404:
                 # Try alternative endpoint
-                response = await client.get(
-                    f"{registration.server_url}/.well-known/mcp.json",
-                    timeout=10.0
-                )
+                url, kwargs = joined(pinned, "/.well-known/mcp.json")
+                response = await client.get(url, timeout=10.0, **kwargs)
             
             if response.status_code != 200:
                 raise HTTPException(
@@ -490,6 +499,7 @@ async def update_mcp_server(
 ):
     """Update MCP server configuration."""
     organization_id = auth["organization_id"]
+    await require_org_admin(auth)
     
     # Build update dict (only non-None fields)
     update_dict = {k: v for k, v in update.dict().items() if v is not None}
@@ -518,6 +528,7 @@ async def delete_mcp_server(
     CAUTION: This is irreversible. All tool call logs are preserved.
     """
     organization_id = auth["organization_id"]
+    await require_org_admin(auth)
     
     # The server must be this organization's before its tools are touched
     # (they used to be deleted by server id alone).
@@ -773,16 +784,21 @@ async def invoke_tool(
     try:
         if tool["tool_type"] == "mcp":
             mcp_url = tool["mcp_server_url"]
+            # Checked again on every call: the stored URL may predate the check,
+            # and what its name resolves to may have changed since registration.
+            pinned = await check_outbound_url(mcp_url)
             
             async with httpx.AsyncClient() as client:
+                url, kwargs = joined(pinned, "/mcp/call")
+                kwargs["headers"]["Content-Type"] = "application/json"
                 response = await client.post(
-                    f"{mcp_url}/mcp/call",
+                    url,
                     json={
                         "tool": invocation.tool_name,
                         "parameters": invocation.parameters
                     },
                     timeout=invocation.timeout,
-                    headers={"Content-Type": "application/json"}
+                    **kwargs
                 )
                 
                 if response.status_code != 200:
@@ -805,6 +821,11 @@ async def invoke_tool(
         else:
             raise HTTPException(status_code=400, detail=f"Unknown tool type: {tool['tool_type']}")
             
+    except OutboundURLRefused as e:
+        status = "failed"
+        error_message = f"MCP server URL not allowed: {e}"
+        log.warning("tool_invocation_url_refused", tool_name=invocation.tool_name, reason=str(e))
+        
     except httpx.ConnectError:
         status = "failed"
         error_message = f"Cannot connect to MCP server at {tool['mcp_server_url']}"

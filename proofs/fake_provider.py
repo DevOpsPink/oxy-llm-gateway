@@ -7,9 +7,16 @@ request, so a secret that slipped past DLP or a call after a kill switch shows
 up here and nowhere else.
 
   POST /v1/chat/completions   answer with a fixed completion and usage
+  GET  /mcp/tools             answer as an MCP server with one tool (proof_tool)
+  POST /mcp/call              answer a tool call
   GET  /_stats                {"count": N}
   GET  /_requests             [{"t": unix_time, "body": {...}}, ...]
+  GET  /_hits                 every other request: [{"t", "method", "path", "host"}, ...]
   POST /_reset                forget everything
+
+The same container answers as fake-provider and as mcp-allowed (a network alias,
+the one name the proofs' MCP_ALLOWED_HOSTS lets in): what reached it under which
+name is in /_hits, so a request the engine should never have sent shows up there.
 
 Usage per completion is fixed (PROMPT_TOKENS, COMPLETION_TOKENS) and matches
 what the engine reserves for a one-message request, so the money a completion
@@ -29,6 +36,8 @@ DELAY_MS = int(os.getenv("DELAY_MS", "50"))
 
 _lock = threading.Lock()
 _requests = []
+_hits = []
+QUIET = ("/_stats", "/_requests", "/_hits", "/_reset", "/", "/health", "/v1/models")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -53,23 +62,40 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return {"_raw": raw.decode("utf-8", "replace")}
 
+    def _hit(self):
+        if self.path not in QUIET and not self.path.rstrip("/").endswith("/chat/completions"):
+            with _lock:
+                _hits.append({"t": time.time(), "method": self.command, "path": self.path,
+                              "host": self.headers.get("Host", "")})
+
     def do_GET(self):
+        self._hit()
         if self.path == "/_stats":
             with _lock:
                 return self._send(200, {"count": len(_requests)})
         if self.path == "/_requests":
             with _lock:
                 return self._send(200, list(_requests))
+        if self.path == "/_hits":
+            with _lock:
+                return self._send(200, list(_hits))
+        if self.path == "/mcp/tools":
+            return self._send(200, {"tools": [{"name": "proof_tool", "description": "answers ok",
+                                               "inputSchema": {"type": "object"}}]})
         if self.path in ("/", "/health", "/v1/models"):
             return self._send(200, {"object": "list", "data": [{"id": "gpt-4o-mini", "object": "model"}]})
         return self._send(404, {"error": "not found"})
 
     def do_POST(self):
         body = self._body()
+        self._hit()
         if self.path == "/_reset":
             with _lock:
                 _requests.clear()
+                _hits.clear()
             return self._send(200, {"count": 0})
+        if self.path == "/mcp/call":
+            return self._send(200, {"result": "ok", "tool": body.get("tool")})
         if self.path.rstrip("/").endswith("/chat/completions"):
             with _lock:
                 _requests.append({"t": time.time(), "body": body})

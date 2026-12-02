@@ -17,7 +17,7 @@ const REPO_URL = 'https://github.com/heyvaldemar/oxy-llm-gateway'
 const summary = [
   {
     title: 'Cryptography',
-    body: 'API keys stored as bcrypt hashes. Response cache payloads encrypted with AES-GCM (key from SUPABASE_SERVICE_KEY). Vault secrets use pgcrypto AES with a configurable key. JWTs HS256-signed with a deployment-wide secret.',
+    body: 'Oxy API keys are stored as SHA-256 hashes: a key carries at least 128 random bits, so a slow password hash would add nothing. Cached responses, and the key inside each cached key record, are encrypted in Redis with Fernet (AES-128-CBC with HMAC-SHA256, key derived from SUPABASE_SERVICE_KEY). Provider keys on the bundled stack go into the vault shim: pgcrypto OpenPGP symmetric encryption (AES-256, a fresh salt and IV per secret, a changed ciphertext fails to decrypt) keyed by SUPABASE_VAULT_KEY; a hosted Supabase project uses Supabase Vault. JWTs are HS256-signed with a deployment-wide secret.',
   },
   {
     title: 'Row-level security',
@@ -25,19 +25,23 @@ const summary = [
   },
   {
     title: 'Atomic budget operations',
-    body: 'Budget reservations, credit redemptions, and cost recording all run as Lua scripts on Redis to avoid TOCTOU and double-spend races. See core/budget.py.',
+    body: 'The budget reservation, its adjustment to the actual cost and its refund run as Lua scripts on Redis, so concurrent requests cannot spend the same money twice. See core/budget.py.',
   },
   {
     title: 'DLP and privacy modes',
-    body: 'Pre-provider regex checks for cards, JWTs, key shapes, emails (best-effort). Three privacy modes: zero_prompt_logging, metadata_only (default), debug_full (gated by env flag).',
+    body: 'Pre-provider regex checks for cards, JWTs, provider and platform key shapes, and an email address only together with an api_key=… token (best-effort). The scan is linear in the prompt\'s length. Three privacy modes: zero_prompt_logging, metadata_only (default), debug_full (only with OXY_DEBUG_FULL_LOGS set).',
   },
   {
     title: 'Audit logs',
-    body: 'Admin actions and guardrail changes log to admin_audit_logs. Request logs retained per org policy (7-2555 days). CSV export at /v1/exports/requests.csv.',
+    body: 'A request_logs row for every request made with a valid key, refusals included. Admin actions and guardrail changes log to admin_audit_logs. A retention window per organization is stored (7-2555 days); deleting by it on a schedule is not wired in this release. CSV export at /v1/exports/requests.csv.',
+  },
+  {
+    title: 'Outbound requests',
+    body: 'An MCP server is registered and called only at a public address, or at one inside your network that the operator names in MCP_ALLOWED_HOSTS; each request goes to the address that was checked, and redirects are not followed. Only owners and admins register MCP servers. Alert webhooks go only to Slack, Discord and Zapier hosts.',
   },
   {
     title: 'Rate limiting, security headers, geo controls',
-    body: 'Per-key and per-management rate limits via slowapi. Standard HSTS / CSP / X-Frame-Options on UI responses. Optional country/region blocking via configurable allow/denylist.',
+    body: 'Per-key and per-management rate limits via slowapi. The UI sends X-Frame-Options, X-Content-Type-Options and Referrer-Policy; the bundled Caddyfile adds HSTS and a CSP in front of it. Optional country blocking (ENABLE_GEO_BLOCKING) with a configurable list.',
   },
 ]
 

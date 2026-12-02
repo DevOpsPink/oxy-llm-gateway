@@ -7,7 +7,8 @@ Proofs: what Oxy claims, measured against a recording fake provider.
             and stays there after the budget worker's sync cycles and after Redis
             loses the spend counter.
   dlp       Requests carrying secrets of every type the gateway detects. None of
-            them reaches the provider.
+            them reaches the provider. A prompt built to be slow for the DLP's
+            patterns (long runs of '%' and of 'eyJ') is answered in seconds.
   kill      An agent session keeps sending requests. Another tenant's attempt to
             kill it is refused; then it is killed through the documented endpoint.
             No request started after the kill returns reaches the provider; the
@@ -17,6 +18,10 @@ Proofs: what Oxy claims, measured against a recording fake provider.
             the fake with no provider key anywhere, capped by a budget at the
             operator's price per million tokens, a secret in it never reaches the
             server, and a killed session's next request does not either.
+  mcp       MCP servers are registered and called only at a public address or one
+            the operator named (MCP_ALLOWED_HOSTS): the stack's own addresses, the
+            loopback and the metadata service are refused, a URL stored before the
+            check is refused at the call, and nothing reaches them.
   tenancy   Another tenant sends requests carrying this tenant's agent and session
             ids. All are refused; none reaches the provider or lands on this
             tenant's agent.
@@ -29,7 +34,9 @@ Proofs: what Oxy claims, measured against a recording fake provider.
             database function of the engine can be called through /rest/v1/rpc;
             every table has row-level security and no policy lets the browser
             roles read or write everything.
-  keys      No tenant's API key is in Redis, in any key name or value.
+  keys      No tenant's API key is in Redis, in any key name or value. A provider
+            key in the bundled vault gets a fresh salt and IV each time it is
+            stored, and a changed ciphertext fails to decrypt.
   audit     Every request the proofs sent has a row in request_logs, blocked
             ones included.
 
@@ -75,6 +82,18 @@ LOCAL_REQUESTS = 12
 # One fake completion (1500 prompt + 2000 completion tokens) at the proofs overlay's
 # LOCAL_PROMPT_PRICE_PER_MILLION=1.00 and LOCAL_COMPLETION_PRICE_PER_MILLION=2.00.
 LOCAL_UNIT_USD = Decimal("0.0055")
+
+# A prompt built to be slow for a quadratic pattern: a run of '%' (the email pattern)
+# and a run of 'eyJ' (the JWT pattern), DLP_HOSTILE_CHARS each. On 1.1.0 each run took
+# about half a minute to scan, on the event loop; now milliseconds.
+DLP_HOSTILE_CHARS = 200_000
+DLP_LINEAR_LIMIT_S = 10
+
+# MCP servers: the overlay names the fake's alias mcp-allowed:9000 in MCP_ALLOWED_HOSTS.
+# The same container under its other name, and the stack's other inside addresses,
+# must be refused before any request leaves the engine.
+MCP_ALLOWED = "http://mcp-allowed:9000"
+MCP_REFUSED = ["http://fake-provider:9000", "http://127.0.0.1:8000", "http://169.254.169.254", "http://redis:6379"]
 
 BUDGET_USD = Decimal("0.05")
 BUDGET_REQUESTS = 500
@@ -198,6 +217,11 @@ def fake_requests():
     return http("GET", FAKE + "/_requests")[1]
 
 
+def fake_hits():
+    """Every request the fake got other than completions: method, path and the Host it was sent to."""
+    return http("GET", FAKE + "/_hits")[1] or []
+
+
 def unit_cost():
     """Price of one fake completion (1500 prompt + 2000 completion tokens) from the engine's own table."""
     text = (ROOT / "packages/engine/providers/pricing.py").read_text()
@@ -317,9 +341,18 @@ def proof_dlp(results, tenants):
     reached = [name for name, value in secrets.items() if value in bodies or value.replace("\n", "\\n") in bodies]
     for name in secrets:
         per_type[name]["reached_provider"] = name in reached
-    ok = not reached and control_status == 200
+    # The scan is linear: a prompt built for the 1.1.0 patterns' worst case is answered in seconds.
+    hostile = "[proof:dlp:linear] " + "%" * DLP_HOSTILE_CHARS + " " + "eyJ" * (DLP_HOSTILE_CHARS // 3)
+    started = time.time()
+    linear_status, _ = t.chat(hostile)
+    linear_s = round(time.time() - started, 2)
+    linear_ok = linear_status == 200 and linear_s < DLP_LINEAR_LIMIT_S
+    ok = not reached and control_status == 200 and linear_ok
     results["dlp"] = {"ok": ok, "secret_types": len(secrets), "reached_provider": len(reached),
-                      "reached_types": reached, "control_request_status": control_status, "per_type": per_type}
+                      "reached_types": reached, "control_request_status": control_status,
+                      "hostile_prompt": {"chars": len(hostile), "status": linear_status, "seconds": linear_s,
+                                         "limit_seconds": DLP_LINEAR_LIMIT_S},
+                      "per_type": per_type}
 
 
 def proof_kill(results, tenants):
@@ -602,9 +635,75 @@ def proof_keys(results, tenants):
     keys = [t.key for t in tenants]
     found = sorted({t.label for t in tenants if t.key in everything})
     cached = sum(1 for n in names if n.startswith("api_key:"))
-    ok = bool(keys) and cached >= 1 and not found
+    vault = vault_at_rest()
+    ok = bool(keys) and cached >= 1 and not found and vault["ok"]
     results["keys"] = {"ok": ok, "redis_keys_scanned": len(names), "cached_key_records": cached,
-                       "tenant_keys_checked": len(keys), "tenants_whose_key_is_in_redis": found}
+                       "tenant_keys_checked": len(keys), "tenants_whose_key_is_in_redis": found, "vault": vault}
+
+
+def vault_at_rest():
+    """Provider keys in the bundled stack's vault (db/supabase-compat.sql). The same secret
+    stored twice gives two different ciphertexts, the view gives it back, and a ciphertext
+    with one byte changed fails to decrypt. Up to 1.1.0 the shim used AES-CBC with one
+    all-zero IV and no integrity check: equal secrets had equal ciphertexts and a change
+    went unnoticed. The secret is made inside Postgres, so no value is on a command line."""
+    run = uuid.uuid4().hex[:10]
+    a, b = "proof_vault_a_" + run, "proof_vault_b_" + run
+    psql("SELECT vault.create_secret(v, '%s'), vault.create_secret(v, '%s') "
+         "FROM (SELECT 'proof-vault-' || md5(random()::text) AS v) x" % (a, b))
+    distinct = psql("SELECT count(DISTINCT secret) FROM vault.secrets WHERE name IN ('%s', '%s')" % (a, b))
+    back = psql("SELECT count(*) FROM vault.decrypted_secrets x JOIN vault.decrypted_secrets y "
+                "ON x.decrypted_secret = y.decrypted_secret WHERE x.name = '%s' AND y.name = '%s' "
+                "AND x.decrypted_secret LIKE 'proof-vault-%%'" % (a, b))
+    tampered = compose("exec", "-T", "postgres", "psql", "-U", "postgres", "-d", "oxy", "-At", "-v", "ON_ERROR_STOP=1", "-c",
+                       "SELECT pgp_sym_decrypt(set_byte(secret, length(secret) / 2, get_byte(secret, length(secret) / 2) # 1), "
+                       "vault._passphrase()) FROM vault.secrets WHERE name = '%s'" % a, check=False)
+    psql("DELETE FROM vault.secrets WHERE name IN ('%s', '%s')" % (a, b))
+    distinct = int(distinct[0]) if distinct else 0
+    back = int(back[0]) if back else 0
+    refused = tampered.returncode != 0
+    return {"ok": distinct == 2 and back == 1 and refused, "same_secret_twice_distinct_ciphertexts": distinct,
+            "decrypts_back": back == 1, "changed_byte_refused": refused}
+
+
+def proof_mcp(results, tenants):
+    """An MCP server's URL is typed in by an organization and fetched by the engine from inside
+    the stack. It may be a public address or one the operator named in MCP_ALLOWED_HOSTS
+    (mcp-allowed:9000 in the proofs overlay). The fake answers under both of its names and
+    records which name each request used: under fake-provider:9000, or at any other address
+    inside, nothing may arrive. A URL stored before the check (written straight into the
+    table) is refused when the tool is called."""
+    t = Tenant("mcp", Decimal("0"))
+    tenants.append(t)
+    fake_reset()
+    refused = {}
+    for url in MCP_REFUSED:
+        st, body, _ = http("POST", API + "/v1/mcp/servers",
+                           {"name": "proof-refused", "description": "an address inside the stack", "server_url": url},
+                           t.jwt_headers())
+        refused[url] = {"status": st, "said_not_allowed": "not allowed" in json.dumps(body)}
+    st, reg, _ = http("POST", API + "/v1/mcp/servers",
+                      {"name": "proof-allowed", "description": "the operator's own MCP server", "server_url": MCP_ALLOWED},
+                      t.jwt_headers())
+    allowed = {"status": st, "tools": reg.get("tools") if isinstance(reg, dict) else None}
+    st_stored_row, _, _ = http("POST", SUPA + "/rest/v1/tools",
+                               {"organization_id": t.org, "name": "proof_stored", "description": "stored before the check",
+                                "tool_type": "mcp", "mcp_server_url": "http://fake-provider:9000"},
+                               {**SERVICE_HEADERS, "Prefer": "return=minimal"})
+    st_stored, body_stored, _ = http("POST", API + "/v1/mcp/invoke", {"tool_name": "proof_stored", "parameters": {}},
+                                     t.jwt_headers())
+    st_call, _, _ = http("POST", API + "/v1/mcp/invoke", {"tool_name": "proof_tool", "parameters": {}}, t.jwt_headers())
+    hits = fake_hits()
+    inside = ["%s %s (Host %s)" % (h.get("method"), h.get("path"), h.get("host")) for h in hits
+              if not str(h.get("host", "")).startswith("mcp-allowed")]
+    through_allowed = sorted({"%s %s" % (h.get("method"), h.get("path")) for h in hits
+                              if str(h.get("host", "")).startswith("mcp-allowed")})
+    ok = (all(r["status"] == 400 and r["said_not_allowed"] for r in refused.values())
+          and allowed["status"] == 200 and allowed["tools"] == ["proof_tool"]
+          and st_stored_row in (200, 201, 204) and st_stored == 502 and "not allowed" in json.dumps(body_stored)
+          and st_call == 200 and not inside and "GET /mcp/tools" in through_allowed and "POST /mcp/call" in through_allowed)
+    results["mcp"] = {"ok": ok, "refused": refused, "allowed": allowed, "stored_url_call_status": st_stored,
+                      "allowed_call_status": st_call, "reached_inside": inside, "reached_allowed": through_allowed}
 
 
 def log_rows(query):
@@ -690,9 +789,10 @@ def proof_audit(results, tenants):
                         "per_proof": {t.label: t.sent for t in tenants}}
 
 
-PROOFS = {"budget": proof_budget, "dlp": proof_dlp, "kill": proof_kill, "local": proof_local, "tenancy": proof_tenancy,
-          "revoke": proof_revoke, "failclosed": proof_failclosed, "surface": proof_surface, "keys": proof_keys}
-ORDER = ["budget", "dlp", "kill", "local", "tenancy", "revoke", "failclosed", "surface", "keys", "audit"]
+PROOFS = {"budget": proof_budget, "dlp": proof_dlp, "kill": proof_kill, "local": proof_local, "mcp": proof_mcp,
+          "tenancy": proof_tenancy, "revoke": proof_revoke, "failclosed": proof_failclosed, "surface": proof_surface,
+          "keys": proof_keys}
+ORDER = ["budget", "dlp", "kill", "local", "mcp", "tenancy", "revoke", "failclosed", "surface", "keys", "audit"]
 
 
 def main():

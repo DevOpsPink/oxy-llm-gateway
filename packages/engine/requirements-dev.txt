@@ -5,7 +5,7 @@
 -r requirements.txt
 
 # Testing Framework
-pytest>=7.4.4
+pytest>=9.0.3  # PYSEC-2026-1845 (tmpdir) fixed in 9.0.3
 pytest-asyncio>=0.26.0
 pytest-cov>=4.1.0
 pytest-xdist>=3.5.0  # Parallel test execution
@@ -14,9 +14,10 @@ pytest-xdist>=3.5.0  # Parallel test execution
 fakeredis>=2.40.0
 lupa==2.8  # lets fakeredis run the real Lua scripts in tests/test_request_path_security.py
 respx>=0.20.0  # Mock httpx requests
+jinja2>=3.1.6  # renders the dunning templates in tests/test_dunning_autoescape.py (the worker is not wired)
 
 # Code Quality
-black>=24.0.0
+black>=26.10.1  # PYSEC-2024-48, PYSEC-2026-2120/2121, GHSA-cg8m-r9f2-5wm2 fixed by 26.10.1
 isort>=5.12.0
 mypy>=1.8.0
 ruff>=0.17.4

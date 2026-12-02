@@ -11,8 +11,10 @@
 --   2. schema.sql            (existing golden schema)
 --
 -- DEV-grade caveats:
---   - vault secrets use pgcrypto AES, not pgsodium. Key comes from the
---     Postgres setting `app.vault_key` (set via SUPABASE_VAULT_KEY env).
+--   - vault secrets use pgcrypto's OpenPGP symmetric encryption
+--     (pgp_sym_encrypt: AES-256, a random salt and IV for every secret, and a
+--     modification-detection code), not pgsodium. Key comes from the Postgres
+--     setting `app.vault_key` (set via SUPABASE_VAULT_KEY env).
 --   - auth.users mirrors Supabase's column shape just well enough for the
 --     schema's seed INSERT and FK references to work. There is no password
 --     hashing, no email confirmation flow, no signup pipeline here — that
@@ -27,7 +29,7 @@ BEGIN;
 
 -- ----------------------------------------------------------------------------
 -- Extensions (installed in the default schema so unqualified calls to
--- crypt(), gen_salt(), encrypt(), decrypt(), uuid_generate_v4() resolve via
+-- crypt(), gen_salt(), pgp_sym_encrypt(), uuid_generate_v4() resolve via
 -- search_path without forcing every caller to write `extensions.foo`).
 -- ----------------------------------------------------------------------------
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
@@ -174,17 +176,26 @@ CREATE TABLE IF NOT EXISTS vault.secrets (
   updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Helper to fetch the configured AES key (Postgres setting set via env or
+-- Helper to fetch the configured key (Postgres setting set via env or
 -- ALTER DATABASE). Falls back to a documented dev key if unset; this keeps
 -- the local stack working out of the box and is intentionally weak.
-CREATE OR REPLACE FUNCTION vault._key()
-RETURNS BYTEA
+-- vault._key() (BYTEA) is what 1.1.0 and before encrypted with; it stays so an
+-- existing database can re-encrypt its secrets (CHANGELOG, 1.1.1).
+CREATE OR REPLACE FUNCTION vault._passphrase()
+RETURNS TEXT
 LANGUAGE SQL STABLE
 AS $$
   SELECT COALESCE(
     NULLIF(current_setting('app.vault_key', true), ''),
     'oxy-local-vault-dev-key-please-override-in-prod'
-  )::BYTEA
+  )
+$$;
+
+CREATE OR REPLACE FUNCTION vault._key()
+RETURNS BYTEA
+LANGUAGE SQL STABLE
+AS $$
+  SELECT vault._passphrase()::BYTEA
 $$;
 
 CREATE OR REPLACE FUNCTION vault.create_secret(
@@ -203,7 +214,10 @@ BEGIN
     v_id,
     new_name,
     description,
-    encrypt(new_secret::BYTEA, vault._key(), 'aes')
+    -- A fresh salt and IV every time, and decryption fails on a changed
+    -- ciphertext. Up to 1.1.0: encrypt(..., 'aes'), AES-CBC with the same
+    -- all-zero IV for every secret and nothing to detect a change.
+    pgp_sym_encrypt(new_secret, vault._passphrase(), 'cipher-algo=aes256')
   )
   ON CONFLICT (name) DO UPDATE
     SET secret      = EXCLUDED.secret,
@@ -219,7 +233,9 @@ SELECT
   id,
   name,
   description,
-  convert_from(decrypt(secret, vault._key(), 'aes'), 'utf8') AS decrypted_secret,
+  -- COLLATE "C": the column 1.1.0's convert_from() made, so CREATE OR REPLACE
+  -- still applies to a database made before.
+  pgp_sym_decrypt(secret, vault._passphrase()) COLLATE "C" AS decrypted_secret,
   created_at,
   updated_at
 FROM vault.secrets;

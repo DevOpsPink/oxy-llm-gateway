@@ -81,8 +81,7 @@ if not all([SUPABASE_URL, SUPABASE_KEY]):
 log.info(
     "supabase_config_loaded",
     supabase_url=SUPABASE_URL,
-    service_key_prefix=SUPABASE_KEY[:20] + "..." if SUPABASE_KEY else "MISSING",
-    service_key_length=len(SUPABASE_KEY) if SUPABASE_KEY else 0,
+    service_key_set=bool(SUPABASE_KEY),
     environment=ENVIRONMENT
 )
 
@@ -241,6 +240,10 @@ RATE_LIMIT_PER_MINUTE = 60 if _is_production else 6000  # Per API key (dev: effe
 RATE_LIMIT_MANAGEMENT_PER_MINUTE = 30 if _is_production else 600  # Management endpoints (dev: 10x higher)
 AUTH_RATE_LIMIT_PER_MINUTE = 10 if _is_production else 100  # Auth attempts per IP (dev: 10x higher)
 
+# An e-mail address, for the DLP's email + api_key combination (routes/proxy.py).
+# Bounded and anchored to the start of a run, so a scan is linear in its input.
+EMAIL_PATTERN = r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}"
+
 # DLP: Data Loss Prevention patterns
 # These patterns detect sensitive data that should not be sent to LLMs
 DLP_PATTERNS = {
@@ -248,7 +251,11 @@ DLP_PATTERNS = {
     "anthropic_key": r'sk-ant-api03-[a-zA-Z0-9_-]{95}',
     "aws_key": r'AKIA[0-9A-Z]{16}',
     "stripe_key": r'sk_live_[a-zA-Z0-9]{24,}',
-    "jwt": r'eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}',
+    # One attempt per run of base64url characters: the match starts where the run
+    # starts and the lookahead finds 'eyJ' anywhere in it, so a token glued to
+    # other characters is still found. Unanchored, 'eyJ' * n was quadratic
+    # (tests/test_dlp_linear.py).
+    "jwt": r'(?<![a-zA-Z0-9_-])(?=[a-zA-Z0-9_-]*?eyJ[a-zA-Z0-9_-]{10})[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}',
     "private_key": r'-----BEGIN (RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----',
     "github_token": r'gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,}',
     "slack_token": r'xox[abposr]-[A-Za-z0-9-]{10,}',

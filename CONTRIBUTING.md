@@ -39,7 +39,7 @@ pnpm dev
 ## Running tests
 
 ```bash
-make test-core          # 258 offline pytest cases, sub-second on M-series Macs
+make test-core          # 546 offline pytest cases, about ten seconds on an M-series Mac
 make test-integration   # requires a running engine + live external services
 ```
 
