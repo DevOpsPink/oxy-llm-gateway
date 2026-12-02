@@ -14,5 +14,4 @@ tenacity==9.2.1
 stripe==11.6.1
 prometheus-client==0.26.0
 pyjwt==2.15.1
-google-generativeai==0.8.6  # Google Gemini (pinned)
 anthropic==0.125.0  # COST OPTIMIZER: Claude 3.5 Sonnet for AI-powered recommendations
