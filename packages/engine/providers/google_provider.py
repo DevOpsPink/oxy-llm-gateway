@@ -5,6 +5,13 @@ GOOGLE GEMINI PROVIDER
 Purpose: Adapter for Google Gemini API (gemini-1.5-flash, gemini-1.5-pro)
 Strategy: Convert OpenAI format -> Google format -> Execute -> Convert back to OpenAI format
 
+The adapter speaks Gemini's REST API through the engine's shared httpx client and
+sends the organization's key in the x-goog-api-key header of each request. The key
+lives on the instance, which the registry builds for each request, and nowhere
+else. (Up to 1.1.1 the adapter used Google's SDK and handed it the key through
+genai.configure, a setting of the whole process: concurrent requests of different
+organizations could leave with each other's key.)
+
 OpenAI compatibility:
 - Streaming outputs OpenAI-compatible SSE format
 - Finish reasons mapped (stop, length, content_filter)
@@ -15,7 +22,7 @@ MOCK MODE (SIMULATOR):
     This enables local testing without spending money or requiring real API keys.
 
 Key Differences from OpenAI:
-1. System prompts: Go into model's `system_instruction`, not message history
+1. System prompts: Go into `systemInstruction`, not the message list
 2. Message roles: 'assistant' -> 'model', 'user' -> 'user'
 3. Content structure: 'content' -> 'parts' array
 4. Safety settings: Must be configured to avoid over-blocking
@@ -23,29 +30,23 @@ Key Differences from OpenAI:
 Model notes:
 - Gemini 1.5 Flash: low per-token price
 - Gemini 1.5 Pro: 1M token context
+
+GEMINI_API_BASE (optional) names another server that speaks the same API, as
+OPENAI_API_BASE does for OpenAI. The proofs point it at a recording fake.
 """
 
 import os
 import re
 import json
 import time
-import asyncio
 import uuid
 import structlog
 from typing import Dict, List, Optional, Any, AsyncGenerator
 from decimal import Decimal
 import httpx
 
-try:
-    import google.generativeai as genai
-    from google.generativeai.types import GenerationConfig, HarmCategory, HarmBlockThreshold
-except ImportError:
-    genai = None
-    GenerationConfig = None
-    HarmCategory = None
-    HarmBlockThreshold = None
-
-from .base import LLMProvider
+from .base import LLMProvider, ProviderHTTPError
+from .pricing import PricingEngine, calculate_google_cost
 
 log = structlog.get_logger()
 
@@ -159,6 +160,42 @@ def validate_google_key_format(key: str) -> bool:
     return bool(GOOGLE_API_KEY_REGEX.match(key))
 
 # ============================================================================
+# GEMINI REST API
+# ============================================================================
+
+DEFAULT_API_BASE = "https://generativelanguage.googleapis.com"
+API_VERSION = "v1beta"
+
+# The model name is part of the URL path and comes from the caller. It is one path
+# segment of letters, digits, dots, hyphens and underscores, and never something
+# that could change the path (a slash, a dot-dot, a colon, a query).
+MODEL_NAME_REGEX = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$')
+
+# Safety settings: BLOCK_NONE for enterprise use cases
+# (Customers want content filtering OFF by default, they'll implement their own)
+SAFETY_SETTINGS = [
+    {"category": category, "threshold": "BLOCK_NONE"}
+    for category in (
+        "HARM_CATEGORY_HARASSMENT",
+        "HARM_CATEGORY_HATE_SPEECH",
+        "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+        "HARM_CATEGORY_DANGEROUS_CONTENT",
+    )
+]
+
+# Gemini finishReason -> OpenAI finish_reason. Anything not listed is "stop".
+FINISH_REASONS = {
+    "STOP": "stop",
+    "MAX_TOKENS": "length",
+    "SAFETY": "content_filter",
+    "RECITATION": "content_filter",
+    "BLOCKLIST": "content_filter",
+    "PROHIBITED_CONTENT": "content_filter",
+    "SPII": "content_filter",
+    "IMAGE_SAFETY": "content_filter",
+}
+
+# ============================================================================
 # GOOGLE GEMINI PROVIDER
 # ============================================================================
 
@@ -166,8 +203,11 @@ class GoogleProvider(LLMProvider):
     """
     Google Gemini API adapter for Oxy Engine.
     
-    Converts OpenAI-format requests to Google Gemini format and back.
+    Converts OpenAI-format requests to Gemini's REST format and back.
     Handles system instructions, role mapping, and safety settings.
+    
+    The organization's key goes in the x-goog-api-key header of each request this
+    instance makes and is never put in a URL, a log line or a module-level setting.
     
     OpenAI compatibility:
     - stream() returns OpenAI-compatible SSE strings
@@ -186,11 +226,10 @@ class GoogleProvider(LLMProvider):
         
         Args:
             api_key: Google AI Studio API key (format: AIza...) or mock key (goog-test...)
-            http_client: Shared async HTTP client (for consistency with other providers)
+            http_client: Shared async HTTP client
             provider_name: Provider identifier (default: "google")
             
         Raises:
-            ImportError: If google-generativeai library not installed (unless mock mode)
             ValueError: If API key format is invalid (unless mock mode)
         """
         super().__init__(api_key, http_client, provider_name)
@@ -198,45 +237,68 @@ class GoogleProvider(LLMProvider):
         self.api_key = api_key
         self.log = log.bind(provider="google")
         self._mock_mode = is_mock_google_key(api_key)
+        self.base_url = (os.getenv("GEMINI_API_BASE") or DEFAULT_API_BASE).rstrip("/")
         
-        # MOCK MODE: Skip validation and library initialization
+        # MOCK MODE: Skip validation
         if self._mock_mode:
             self.log.debug("google_provider_mock_mode")
-            self.safety_settings = {}
             return
-        
-        if genai is None:
-            raise ImportError(
-                "google-generativeai library not installed. "
-                "Run: pip install google-generativeai"
-            )
         
         if not validate_google_key_format(api_key):
             raise ValueError(
                 "Invalid Google API key format. "
                 "Expected format: AIza[35 characters]. "
-                "Get your key from https://https://aistudio.google.com/app/api-keys"
+                "Get your key from https://aistudio.google.com/app/api-keys"
             )
         
-        genai.configure(api_key=api_key)
-        
-        # Safety settings: BLOCK_NONE for enterprise use cases
-        # (Customers want content filtering OFF by default, they'll implement their own)
-        self.safety_settings = {
-            HarmCategory.HARM_CATEGORY_HARASSMENT: HarmBlockThreshold.BLOCK_NONE,
-            HarmCategory.HARM_CATEGORY_HATE_SPEECH: HarmBlockThreshold.BLOCK_NONE,
-            HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT: HarmBlockThreshold.BLOCK_NONE,
-            HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT: HarmBlockThreshold.BLOCK_NONE,
-        }
-        
         self.log.debug("google_provider_initialized")  # built for each request: no key material, no info line
+    
+    # ------------------------------------------------------------------------
+    # Request building
+    # ------------------------------------------------------------------------
+    
+    def _headers(self) -> Dict[str, str]:
+        """Headers of one request: the key is sent here and only here."""
+        return {
+            "x-goog-api-key": self.api_key,
+            "Content-Type": "application/json",
+        }
+    
+    def _safe_body(self, text: str) -> str:
+        """An error body fit for a log line: cut short, and without the key should the server echo it."""
+        return text.replace(self.api_key, "[redacted]")[:500]
+    
+    def _model_url(self, model: str, method: str) -> str:
+        """URL of a model method, after checking that the model name is one path segment."""
+        if not isinstance(model, str) or not MODEL_NAME_REGEX.match(model):
+            raise ProviderHTTPError(
+                status_code=400,
+                provider="google",
+                message="Invalid Gemini model name"
+            )
+        return f"{self.base_url}/{API_VERSION}/models/{model}:{method}"
+    
+    @staticmethod
+    def _content_text(content: Any) -> str:
+        """The text of an OpenAI message content: a string, or a list of typed parts."""
+        if content is None:
+            return ""
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            return "".join(
+                part.get("text", "") if isinstance(part, dict) else str(part)
+                for part in content
+                if not isinstance(part, dict) or part.get("type", "text") == "text"
+            )
+        return str(content)
     
     def _convert_messages_to_gemini_format(
         self, 
         messages: List[Dict[str, Any]]
     ) -> tuple[Optional[str], List[Dict[str, Any]]]:
         """
-        Convert OpenAI message format to Google Gemini format.
+        Convert OpenAI message format to Gemini's REST format.
         
         OpenAI Format:
         [
@@ -247,113 +309,123 @@ class GoogleProvider(LLMProvider):
         
         Gemini Format:
         system_instruction = "You are helpful"
-        history = [
-          {"role": "user", "parts": ["Hello"]},
-          {"role": "model", "parts": ["Hi!"]}
+        contents = [
+          {"role": "user", "parts": [{"text": "Hello"}]},
+          {"role": "model", "parts": [{"text": "Hi!"}]}
         ]
         
-        CRITICAL: System messages MUST be extracted and NOT included in history.
-        If left in history, Gemini will hallucinate.
+        CRITICAL: System messages MUST be extracted and NOT included in contents.
+        If left in contents, Gemini will hallucinate.
         
         Returns:
-            (system_instruction, history)
+            (system_instruction, contents)
         """
         system_instruction = None
-        history = []
+        contents = []
         
         for msg in messages:
             role = msg.get("role")
-            content = msg.get("content", "")
+            text = self._content_text(msg.get("content", ""))
             
             if role == "system":
-                # System messages become system_instruction (separate parameter)
+                # System messages become systemInstruction (separate field)
                 if system_instruction is None:
-                    system_instruction = content
+                    system_instruction = text
                 else:
                     # If multiple system messages, concatenate them
-                    system_instruction += "\n\n" + content
-            elif role == "user":
-                history.append({
-                    "role": "user",
-                    "parts": [content]
-                })
-            elif role == "assistant":
+                    system_instruction += "\n\n" + text
+            elif role in ("user", "assistant") and text:
                 # OpenAI 'assistant' -> Gemini 'model'
-                history.append({
-                    "role": "model",
-                    "parts": [content]
+                contents.append({
+                    "role": "user" if role == "user" else "model",
+                    "parts": [{"text": text}]
                 })
         
-        return system_instruction, history
+        return system_instruction, contents
     
-    def _extract_text_from_response(self, response: Any) -> str:
-        """
-        Extract text from Gemini response.
+    def _build_payload(
+        self,
+        messages: list,
+        temperature: Optional[float],
+        max_tokens: Optional[int],
+        kwargs: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """The body of a generateContent / streamGenerateContent request."""
+        system_instruction, contents = self._convert_messages_to_gemini_format(messages)
         
-        Handles different response formats (text, parts array).
-        """
-        try:
-            # Primary path: response.text
-            if hasattr(response, 'text'):
-                return response.text
-            
-            # Fallback: parts array
-            if hasattr(response, 'candidates') and len(response.candidates) > 0:
-                candidate = response.candidates[0]
-                if hasattr(candidate, 'content') and hasattr(candidate.content, 'parts'):
-                    parts_text = []
-                    for part in candidate.content.parts:
-                        if hasattr(part, 'text'):
-                            parts_text.append(part.text)
-                    return ''.join(parts_text)
-            
-            # If all else fails
-            return str(response)
-        except Exception as e:
-            self.log.error("failed_to_extract_text_from_gemini_response", error=str(e))
+        if not contents:
+            raise ProviderHTTPError(
+                status_code=400,
+                provider="google",
+                message="No messages found in request"
+            )
+        
+        payload: Dict[str, Any] = {
+            "contents": contents,
+            "safetySettings": SAFETY_SETTINGS,
+            "generationConfig": {
+                # 0 is a temperature (deterministic); only a missing one gets the default
+                "temperature": 0.7 if temperature is None else temperature,
+                "maxOutputTokens": max_tokens or 4096,
+                "topP": kwargs.get("top_p", 1.0),
+            },
+        }
+        if system_instruction:
+            payload["systemInstruction"] = {"parts": [{"text": system_instruction}]}
+        return payload
+    
+    # ------------------------------------------------------------------------
+    # Response reading
+    # ------------------------------------------------------------------------
+    
+    @staticmethod
+    def _extract_text(response: Dict[str, Any]) -> str:
+        """Text of the first candidate: its text parts, joined."""
+        candidates = response.get("candidates") or []
+        if not candidates:
             return ""
+        parts = ((candidates[0].get("content") or {}).get("parts")) or []
+        return "".join(part.get("text", "") for part in parts if isinstance(part, dict))
     
-    def _map_finish_reason(self, response: Any) -> str:
+    def _finish_reason_of(self, response: Dict[str, Any]) -> Optional[str]:
         """
-        Map Gemini finish_reason to OpenAI format.
+        The OpenAI finish_reason a Gemini response (or one streamed event) carries,
+        or None when it carries none yet.
         
-        Mapping:
-        - SAFETY -> content_filter
-        - MAX_TOKENS/LENGTH -> length
-        - STOP -> stop
-        
-        Args:
-            response: Gemini API response object
-            
-        Returns:
-            OpenAI finish_reason string
+        A prompt Gemini refused has no candidate and a promptFeedback.blockReason:
+        that is a content_filter too.
         """
-        finish_reason = "stop"  # Default
+        candidates = response.get("candidates") or []
+        if not candidates:
+            if (response.get("promptFeedback") or {}).get("blockReason"):
+                self.log.warning("gemini_safety_block", reason=response["promptFeedback"]["blockReason"])
+                return "content_filter"
+            return None
         
-        try:
-            if hasattr(response, 'candidates') and len(response.candidates) > 0:
-                candidate = response.candidates[0]
-                
-                if hasattr(candidate, 'finish_reason'):
-                    gemini_finish_reason = str(candidate.finish_reason)
-                    
-                    # Map Gemini reasons to OpenAI standard
-                    if "SAFETY" in gemini_finish_reason:
-                        finish_reason = "content_filter"
-                        self.log.warning("gemini_safety_block", reason=gemini_finish_reason)
-                    elif "MAX_TOKENS" in gemini_finish_reason or "LENGTH" in gemini_finish_reason:
-                        finish_reason = "length"
-                    elif "STOP" in gemini_finish_reason:
-                        finish_reason = "stop"
-                    else:
-                        # Unknown finish reason, log and default to stop
-                        self.log.warning("unknown_gemini_finish_reason", reason=gemini_finish_reason)
-                        finish_reason = "stop"
-        
-        except Exception as e:
-            self.log.warning("finish_reason_mapping_failed", error=str(e))
-        
+        gemini_reason = candidates[0].get("finishReason")
+        if not gemini_reason:
+            return None
+        gemini_reason = str(gemini_reason)
+        finish_reason = FINISH_REASONS.get(gemini_reason, "stop")
+        if finish_reason == "content_filter":
+            self.log.warning("gemini_safety_block", reason=gemini_reason)
+        elif gemini_reason not in FINISH_REASONS:
+            self.log.warning("unknown_gemini_finish_reason", reason=gemini_reason)
         return finish_reason
+    
+    def _map_finish_reason(self, response: Dict[str, Any]) -> str:
+        """Map Gemini's finishReason to OpenAI format ("stop" when the response names none)."""
+        return self._finish_reason_of(response) or "stop"
+    
+    @staticmethod
+    def _usage(response: Dict[str, Any]) -> tuple[int, int]:
+        """(prompt tokens, completion tokens) from usageMetadata."""
+        usage = response.get("usageMetadata") or {}
+        return int(usage.get("promptTokenCount") or 0), int(usage.get("candidatesTokenCount") or 0)
+    
+    # ------------------------------------------------------------------------
+    # Completion
+    # ------------------------------------------------------------------------
     
     async def complete(
         self,
@@ -393,15 +465,14 @@ class GoogleProvider(LLMProvider):
             }
             
         Raises:
-            HTTPException: On API errors (rate limits, blocked prompts, etc.)
+            ProviderHTTPError: Gemini answered with an error status, or the request cannot be sent
+            httpx.RequestError: Gemini could not be reached
             
         MOCK MODE: If API key starts with 'goog-test', returns mock response.
         """
-        # =========================================================================
-        # HARD MOCK: Prevent network call for test keys (MUST BE FIRST!)
-        # =========================================================================
-        if self.api_key and self.api_key.startswith("goog-test"):
-            self.log.info("google_hard_mock", model=model, key_prefix=self.api_key[:12])
+        # MOCK MODE: no network call for test keys (MUST BE FIRST!)
+        if self._mock_mode:
+            self.log.info("google_hard_mock", model=model)
             return {
                 "id": "mock-gemini-hard",
                 "object": "chat.completion",
@@ -410,141 +481,78 @@ class GoogleProvider(LLMProvider):
                 "choices": [{"index": 0, "message": {"role": "assistant", "content": "HARD MOCK GEMINI"}, "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20}
             }
-        # =========================================================================
+        
+        url = self._model_url(model, "generateContent")
+        payload = self._build_payload(messages, temperature, max_tokens, kwargs)
         
         try:
-            # Extract system instruction and convert messages
-            system_instruction, history = self._convert_messages_to_gemini_format(messages)
-            
-            # Get last user message for generation (Gemini expects this separate from history)
-            if len(history) == 0:
-                raise ValueError("No messages found in request")
-            
-            # If history has only one message, no chat history needed
-            if len(history) == 1:
-                user_message = history[0]["parts"][0]
-                chat_history = []
-            else:
-                # Last message is the user prompt, rest is history
-                user_message = history[-1]["parts"][0]
-                chat_history = history[:-1]
-            
-            # Initialize model
-            model_instance = genai.GenerativeModel(
-                model_name=model,
-                system_instruction=system_instruction,
-                safety_settings=self.safety_settings
+            response = await self.http_client.post(
+                url,
+                json=payload,
+                headers=self._headers(),
+                timeout=60.0  # 60 seconds for non-streaming
             )
-            
-            # Create generation config
-            generation_config = GenerationConfig(
-                temperature=temperature or 0.7,
-                max_output_tokens=max_tokens or 4096,
-                top_p=kwargs.get("top_p", 1.0),
-            )
-            
-            # Execute completion
-            if chat_history:
-                # Multi-turn conversation
-                chat = model_instance.start_chat(history=chat_history)
-                response = await asyncio.to_thread(
-                    chat.send_message,
-                    user_message,
-                    generation_config=generation_config
-                )
-            else:
-                # Single-turn generation
-                response = await asyncio.to_thread(
-                    model_instance.generate_content,
-                    user_message,
-                    generation_config=generation_config
-                )
-            
-            # Extract response text
-            response_text = self._extract_text_from_response(response)
-            
-            # Map finish_reason to the OpenAI format
-            finish_reason = self._map_finish_reason(response)
-            
-            # Extract token usage
-            input_tokens = 0
-            output_tokens = 0
-            
-            if hasattr(response, 'usage_metadata'):
-                input_tokens = getattr(response.usage_metadata, 'prompt_token_count', 0)
-                output_tokens = getattr(response.usage_metadata, 'candidates_token_count', 0)
-            
-            # Calculate cost using pricing engine
-            from .pricing import PricingEngine
-            cost = PricingEngine.calculate_google_cost(model, input_tokens, output_tokens)
-            
-            self.log.info(
-                "google_completion_success",
-                model=model,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                cost_usd=float(cost),
-                finish_reason=finish_reason
-            )
-            
-            # Return OpenAI-compatible response
-            return {
-                "id": f"chatcmpl-gemini-{os.urandom(12).hex()}",
-                "object": "chat.completion",
-                "created": int(time.time()),
-                "model": model,
-                "choices": [{
-                    "index": 0,
-                    "message": {
-                        "role": "assistant",
-                        "content": response_text
-                    },
-                    "finish_reason": finish_reason
-                }],
-                "usage": {
-                    "prompt_tokens": input_tokens,
-                    "completion_tokens": output_tokens,
-                    "total_tokens": input_tokens + output_tokens
-                }
-            }
-            
-        except Exception as e:
-            error_msg = str(e)
+            response.raise_for_status()
+            result = response.json()
+        
+        except httpx.HTTPStatusError as e:
+            status_code = e.response.status_code
+            safe_body = self._safe_body(e.response.text)
             self.log.error(
-                "google_completion_failed",
+                "google_api_error",
                 model=model,
-                error=error_msg,
-                exc_info=True
+                status_code=status_code,
+                error_body=safe_body
             )
-            
-            # Handle specific Google API errors
-            if "API_KEY_INVALID" in error_msg or "invalid_api_key" in error_msg.lower():
-                from fastapi import HTTPException
-                raise HTTPException(
-                    status_code=401,
-                    detail="Invalid Google API key. Get your key from https://https://aistudio.google.com/app/api-keys"
-                )
-            
-            if "quota" in error_msg.lower() or "rate_limit" in error_msg.lower():
-                from fastapi import HTTPException
-                raise HTTPException(
-                    status_code=429,
-                    detail="Google API rate limit exceeded. Please try again later."
-                )
-            
-            if "blocked" in error_msg.lower():
-                from fastapi import HTTPException
-                raise HTTPException(
-                    status_code=400,
-                    detail="Content blocked by Google's safety filters. Try rephrasing your prompt."
-                )
-            
-            # Generic error
-            from fastapi import HTTPException
-            raise HTTPException(
-                status_code=500,
-                detail=f"Google Gemini API error: {error_msg}"
+            raise ProviderHTTPError(
+                status_code=status_code,
+                provider="google",
+                message=f"Google returned HTTP {status_code}",
+                safe_body=safe_body
             )
+        
+        except Exception as e:
+            self.log.error(
+                "google_request_failed",
+                model=model,
+                error_type=type(e).__name__
+            )
+            raise
+        
+        response_text = self._extract_text(result)
+        finish_reason = self._map_finish_reason(result)
+        input_tokens, output_tokens = self._usage(result)
+        cost = calculate_google_cost(model, input_tokens, output_tokens)
+        
+        self.log.info(
+            "google_completion_success",
+            model=model,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cost_usd=float(cost),
+            finish_reason=finish_reason
+        )
+        
+        # Return OpenAI-compatible response
+        return {
+            "id": f"chatcmpl-gemini-{os.urandom(12).hex()}",
+            "object": "chat.completion",
+            "created": int(time.time()),
+            "model": model,
+            "choices": [{
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": response_text
+                },
+                "finish_reason": finish_reason
+            }],
+            "usage": {
+                "prompt_tokens": input_tokens,
+                "completion_tokens": output_tokens,
+                "total_tokens": input_tokens + output_tokens
+            }
+        }
     
     async def stream(
         self,
@@ -560,8 +568,8 @@ class GoogleProvider(LLMProvider):
         Output:
         - Yields OpenAI-compatible SSE strings: "data: {json}\n\n"
         - Includes role initialization chunk
+        - Last chunk carries finish_reason and usage
         - Includes [DONE] marker
-        - Proper error handling with SSE format
         
         MOCK MODE: If API key starts with 'goog-test', returns mock stream.
         
@@ -577,152 +585,116 @@ class GoogleProvider(LLMProvider):
             "data: {chunk}\n\n"
             ...
             "data: [DONE]\n\n"
+            
+        Raises:
+            ProviderHTTPError: Gemini answered with an error status, or the request cannot be sent
+            httpx.RequestError: Gemini could not be reached
         """
         # MOCK MODE: Return simulated stream for test keys
         if self._mock_mode:
-            self.log.info("google_mock_stream", model=model, key_prefix=self.api_key[:12])
+            self.log.info("google_mock_stream", model=model)
             async for chunk in generate_mock_google_stream(model, messages):
                 yield chunk
             return
         
-        try:
-            # Extract system instruction and convert messages
-            system_instruction, history = self._convert_messages_to_gemini_format(messages)
-            
-            # Get last user message
-            if len(history) == 0:
-                raise ValueError("No messages found in request")
-            
-            if len(history) == 1:
-                user_message = history[0]["parts"][0]
-                chat_history = []
-            else:
-                user_message = history[-1]["parts"][0]
-                chat_history = history[:-1]
-            
-            # Initialize model
-            model_instance = genai.GenerativeModel(
-                model_name=model,
-                system_instruction=system_instruction,
-                safety_settings=self.safety_settings
-            )
-            
-            # Create generation config
-            generation_config = GenerationConfig(
-                temperature=temperature or 0.7,
-                max_output_tokens=max_tokens or 4096,
-                top_p=kwargs.get("top_p", 1.0),
-            )
-            
-            # Execute streaming completion
-            if chat_history:
-                chat = model_instance.start_chat(history=chat_history)
-                response_stream = chat.send_message(
-                    user_message,
-                    generation_config=generation_config,
-                    stream=True
-                )
-            else:
-                response_stream = model_instance.generate_content(
-                    user_message,
-                    generation_config=generation_config,
-                    stream=True
-                )
-            
-            # Generate unique IDs for OpenAI format
-            chunk_id = f"chatcmpl-gemini-{os.urandom(8).hex()}"
-            created_timestamp = int(time.time())
-            
-            # Track whether we've sent the role chunk
-            first_chunk_sent = False
-            
-            # Stream chunks in OpenAI format
-            for chunk in response_stream:
-                try:
-                    # Extract text from chunk
-                    chunk_text = self._extract_text_from_response(chunk)
-                    
-                    # Send role initialization on first chunk (OpenAI standard)
-                    if not first_chunk_sent:
-                        openai_chunk = {
-                            "id": chunk_id,
-                            "object": "chat.completion.chunk",
-                            "created": created_timestamp,
-                            "model": model,
-                            "choices": [{
-                                "index": 0,
-                                "delta": {"role": "assistant"},
-                                "finish_reason": None
-                            }]
-                        }
-                        yield f"data: {json.dumps(openai_chunk)}\n\n"
-                        first_chunk_sent = True
-                    
-                    # Send content chunk
-                    if chunk_text:
-                        openai_chunk = {
-                            "id": chunk_id,
-                            "object": "chat.completion.chunk",
-                            "created": created_timestamp,
-                            "model": model,
-                            "choices": [{
-                                "index": 0,
-                                "delta": {"content": chunk_text},
-                                "finish_reason": None
-                            }]
-                        }
-                        yield f"data: {json.dumps(openai_chunk)}\n\n"
-                
-                except Exception as e:
-                    self.log.warning("google_stream_chunk_error", error=str(e))
-                    continue
-            
-            # Send final chunk with finish_reason (OpenAI standard)
-            openai_chunk = {
+        url = self._model_url(model, "streamGenerateContent")
+        payload = self._build_payload(messages, temperature, max_tokens, kwargs)
+        
+        chunk_id = f"chatcmpl-gemini-{os.urandom(8).hex()}"
+        created_timestamp = int(time.time())
+        
+        def sse(delta: Dict[str, Any], finish_reason: Optional[str] = None, usage: Optional[Dict[str, int]] = None) -> str:
+            chunk: Dict[str, Any] = {
                 "id": chunk_id,
                 "object": "chat.completion.chunk",
                 "created": created_timestamp,
                 "model": model,
-                "choices": [{
-                    "index": 0,
-                    "delta": {},
-                    "finish_reason": "stop"
-                }]
+                "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}]
             }
-            yield f"data: {json.dumps(openai_chunk)}\n\n"
+            if usage:
+                chunk["usage"] = usage
+            return f"data: {json.dumps(chunk)}\n\n"
+        
+        try:
+            async with self.http_client.stream(
+                "POST",
+                url,
+                params={"alt": "sse"},
+                json=payload,
+                headers=self._headers(),
+                timeout=300.0  # 5 minutes for streaming
+            ) as response:
+                if response.status_code >= 400:
+                    error_body = (await response.aread()).decode("utf-8", "replace")
+                    safe_body = self._safe_body(error_body)
+                    self.log.error(
+                        "google_stream_error",
+                        model=model,
+                        status_code=response.status_code,
+                        error_body=safe_body
+                    )
+                    raise ProviderHTTPError(
+                        status_code=response.status_code,
+                        provider="google",
+                        message=f"Google returned HTTP {response.status_code}",
+                        safe_body=safe_body
+                    )
+                
+                # Role initialization first (OpenAI standard)
+                yield sse({"role": "assistant"})
+                
+                finish_reason = "stop"
+                input_tokens = 0
+                output_tokens = 0
+                
+                async for line in response.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    try:
+                        event = json.loads(line[5:].strip())
+                    except json.JSONDecodeError:
+                        self.log.warning("google_stream_chunk_malformed")
+                        continue
+                    if not isinstance(event, dict):
+                        continue
+                    
+                    chunk_text = self._extract_text(event)
+                    if chunk_text:
+                        yield sse({"content": chunk_text})
+                    
+                    finish_reason = self._finish_reason_of(event) or finish_reason
+                    if event.get("usageMetadata"):
+                        input_tokens, output_tokens = self._usage(event)
+            
+            usage = None
+            if input_tokens or output_tokens:
+                usage = {
+                    "prompt_tokens": input_tokens,
+                    "completion_tokens": output_tokens,
+                    "total_tokens": input_tokens + output_tokens
+                }
+            
+            # Final chunk with finish_reason (OpenAI standard)
+            yield sse({}, finish_reason=finish_reason, usage=usage)
             
             # Send [DONE] marker (OpenAI standard)
             yield "data: [DONE]\n\n"
             
             self.log.info("google_stream_complete", model=model)
-            
+        
+        except ProviderHTTPError:
+            raise
+        
         except Exception as e:
-            error_msg = str(e)
             self.log.error(
                 "google_stream_failed",
                 model=model,
-                error=error_msg,
-                exc_info=True
+                error_type=type(e).__name__
             )
-            
-            # Send error as OpenAI-format chunk
-            error_chunk = {
-                "id": f"chatcmpl-error-{os.urandom(8).hex()}",
-                "object": "chat.completion.chunk",
-                "created": int(time.time()),
-                "model": model,
-                "choices": [{
-                    "index": 0,
-                    "delta": {"content": f"[ERROR: {error_msg}]"},
-                    "finish_reason": "error"
-                }]
-            }
-            yield f"data: {json.dumps(error_chunk)}\n\n"
-            yield "data: [DONE]\n\n"
+            raise
     
     def get_pricing(self, model: str) -> Dict[str, Decimal]:
         """Get Google Gemini pricing from centralized pricing engine."""
-        from .pricing import PricingEngine
         return PricingEngine.get_pricing(model)
     
     def calculate_cost(
@@ -732,36 +704,29 @@ class GoogleProvider(LLMProvider):
         completion_tokens: int
     ) -> Decimal:
         """Calculate cost using centralized pricing engine."""
-        from .pricing import PricingEngine
-        return PricingEngine.calculate_google_cost(model, prompt_tokens, completion_tokens)
+        return calculate_google_cost(model, prompt_tokens, completion_tokens)
     
     def get_supported_models(self) -> list[str]:
         """Get list of Google Gemini models."""
-        from .pricing import PricingEngine
         return PricingEngine.get_models_by_provider("google")
     
     async def validate_key(self) -> bool:
         """
-        Validate Google API key by making a test request.
+        Validate Google API key by listing one model.
         
         Returns:
             True if key is valid, False otherwise
         """
         try:
-            model = genai.GenerativeModel(model_name="gemini-1.5-flash")
-            
-            # Simple test generation
-            response = await asyncio.to_thread(
-                model.generate_content,
-                "Hello",
-                generation_config=GenerationConfig(max_output_tokens=10)
+            response = await self.http_client.get(
+                f"{self.base_url}/{API_VERSION}/models",
+                params={"pageSize": 1},
+                headers=self._headers(),
+                timeout=10.0
             )
-            
-            # If we get here without exception, key is valid
-            return True
-            
+            return response.status_code == 200
         except Exception as e:
-            self.log.warning("google_key_validation_failed", error=str(e))
+            self.log.warning("google_key_validation_failed", error_type=type(e).__name__)
             return False
 
 
