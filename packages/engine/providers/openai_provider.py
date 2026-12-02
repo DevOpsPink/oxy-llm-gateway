@@ -227,7 +227,7 @@ class OpenAIProvider(LLMProvider):
         except httpx.HTTPStatusError as e:
             # Log OpenAI error details
             error_body = e.response.text
-            safe_body = safe_text(error_body, 500)
+            safe_body = safe_text(error_body, 500, scrub=(self.api_key,))
             status_code = e.response.status_code
             self.log.error(
                 "openai_api_error",
@@ -321,7 +321,7 @@ class OpenAIProvider(LLMProvider):
             self.log.error(
                 "openai_stream_error",
                 status_code=e.response.status_code,
-                error_body=safe_text(e.response.text, 500),
+                error_body=safe_text(e.response.text, 500, scrub=(self.api_key,)),
                 openai_request_id=e.response.headers.get("x-request-id")
             )
             raise
