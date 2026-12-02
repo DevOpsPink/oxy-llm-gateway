@@ -2253,7 +2253,7 @@ async def chat_completions_proxy(
         )
     except httpx.HTTPStatusError as e:
         status_code = e.response.status_code if e.response else 502
-        safe_body = safe_text(e.response.text, 500) if e.response else "no_response_body"
+        safe_body = safe_text(e.response.text, 500, scrub=(provider_api_key,)) if e.response else "no_response_body"
         log.error(
             "provider_http_error",
             user_id=user_id,
