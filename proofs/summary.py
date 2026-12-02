@@ -38,6 +38,11 @@ def rows(r, plants):
                      % (l.get("requests"), l.get("model"), l.get("budget_usd"), l.get("served_by_server"), l.get("max_affordable"),
                         l.get("overspend_usd"), (l.get("dlp") or {}).get("secret_types"), (l.get("dlp") or {}).get("reached_server"),
                         len((l.get("kill") or {}).get("statuses_after") or []), (l.get("kill") or {}).get("reached_server_after_kill")), l["ok"]))
+    if "providerkeys" in r:
+        k = r["providerkeys"]
+        rows.append(("providerkeys", "Provider keys", "%s organizations, each with a Google key of its own, sent %s Gemini requests alternating, %s at a time: %s left with the other organization's key, %s with any other"
+                     % (k.get("organizations"), k.get("requests"), k.get("concurrent"), k.get("with_the_other_organizations_key"),
+                        k.get("with_another_key")), k["ok"]))
     if "mcp" in r:
         m = r["mcp"]
         refused = m.get("refused") or {}

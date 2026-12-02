@@ -18,6 +18,9 @@ Proofs: what Oxy claims, measured against a recording fake provider.
             the fake with no provider key anywhere, capped by a budget at the
             operator's price per million tokens, a secret in it never reaches the
             server, and a killed session's next request does not either.
+  providerkeys  Two organizations, each with a Google key of its own, send Gemini requests
+            alternating and in flight together. The recording fake sees which key each one
+            came with: none carries the other organization's.
   mcp       MCP servers are registered and called only at a public address or one
             the operator named (MCP_ALLOWED_HOSTS): the stack's own addresses, the
             loopback and the metadata service are refused, a URL stored before the
@@ -82,6 +85,12 @@ LOCAL_REQUESTS = 12
 # One fake completion (1500 prompt + 2000 completion tokens) at the proofs overlay's
 # LOCAL_PROMPT_PRICE_PER_MILLION=1.00 and LOCAL_COMPLETION_PRICE_PER_MILLION=2.00.
 LOCAL_UNIT_USD = Decimal("0.0055")
+
+# Two organizations, each with its own Google key in the vault, calling Gemini at the same time.
+# The overlay points GEMINI_API_BASE at the fake, which records the x-goog-api-key of every request.
+GEMINI_MODEL = "gemini-1.5-flash"
+GEMINI_REQUESTS = 80
+GEMINI_CONCURRENCY = 40
 
 # A prompt built to be slow for a quadratic pattern: a run of '%' (the email pattern)
 # and a run of 'eyJ' (the JWT pattern), DLP_HOSTILE_CHARS each. On 1.1.0 each run took
@@ -215,6 +224,11 @@ def fake_reset():
 
 def fake_requests():
     return http("GET", FAKE + "/_requests")[1]
+
+
+def fake_gemini():
+    """Every request the fake got as Gemini's REST API: the x-goog-api-key it came with and the last prompt text."""
+    return http("GET", FAKE + "/_gemini")[1] or []
 
 
 def fake_hits():
@@ -458,6 +472,54 @@ def proof_local(results, tenants):
                 "reached_server": len(reached), "control_request_status": control_status},
         "kill": {"before_status": before_status, "kill_status": kill_status, "statuses_after": after,
                  "reached_server_after_kill": reached_after_kill},
+    }
+
+
+def own_google_key(tenant):
+    """Give the tenant's organization a Google key of its own: made inside Postgres, stored in the
+    bundled vault and pointed at by the organization's providers row, as the dashboard does. The
+    value comes back on stdout only, so it is on no command line. Returns it for comparison."""
+    out = psql(
+        "WITH k AS (SELECT 'AIza' || substr(translate(encode(gen_random_bytes(30), 'base64'), '+/=', '-_x'), 1, 35) AS v), "
+        "s AS (SELECT vault.create_secret(k.v, 'proof_google_%(run)s') AS id, k.v FROM k), "
+        "p AS (INSERT INTO providers (organization_id, user_id, provider_name, key_secret_id) "
+        "SELECT '%(org)s', (SELECT user_id FROM projects WHERE id = '%(project)s'), 'google', s.id FROM s RETURNING 1) "
+        "SELECT s.v FROM s, p" % {"run": uuid.uuid4().hex[:10], "org": tenant.org, "project": tenant.project})
+    assert len(out) == 1 and out[0].startswith("AIza") and len(out[0]) == 39, "storing a Google key failed"
+    return out[0]
+
+
+def proof_providerkeys(results, tenants):
+    """Each organization's requests leave with its own provider key. Up to 1.1.1 the Gemini adapter
+    gave its key to Google's SDK through a setting of the whole process, so requests of two
+    organizations in flight together could leave with each other's key (20 of 40 alternating
+    requests did, against a recording fake)."""
+    a = Tenant("providerkeys_a", Decimal("0"))
+    b = Tenant("providerkeys_b", Decimal("0"))
+    tenants += [a, b]
+    keys = {"a": own_google_key(a), "b": own_google_key(b)}
+    assert keys["a"] != keys["b"]
+    fake_reset()
+    who = {"a": a, "b": b}
+
+    def one(i):
+        label = "ab"[i % 2]
+        return who[label].chat("[proof:providerkeys:%s:%d] ping" % (label, i), model=GEMINI_MODEL)[0]
+
+    with ThreadPoolExecutor(GEMINI_CONCURRENCY) as pool:
+        statuses = list(pool.map(one, range(GEMINI_REQUESTS)))
+    seen = [r for r in fake_gemini() if r["text"].startswith("[proof:providerkeys:")]
+    owner = lambda r: r["text"].split(":")[2]
+    crossed = [r for r in seen if r["key"] == keys["b" if owner(r) == "a" else "a"]]
+    unknown = [r for r in seen if r["key"] not in keys.values()]
+    per_org = {label: sum(1 for r in seen if owner(r) == label and r["key"] == keys[label]) for label in keys}
+    ok = (len(statuses) == GEMINI_REQUESTS and statuses.count(200) == GEMINI_REQUESTS and len(seen) == GEMINI_REQUESTS
+          and not crossed and not unknown and all(n == GEMINI_REQUESTS // 2 for n in per_org.values()))
+    results["providerkeys"] = {
+        "ok": ok, "model": GEMINI_MODEL, "organizations": 2, "requests": len(statuses), "concurrent": GEMINI_CONCURRENCY,
+        "served_by_fake": len(seen), "with_own_key": sum(per_org.values()),
+        "with_the_other_organizations_key": len(crossed), "with_another_key": len(unknown),
+        "statuses": {str(c): statuses.count(c) for c in sorted(set(statuses))},
     }
 
 
@@ -789,10 +851,10 @@ def proof_audit(results, tenants):
                         "per_proof": {t.label: t.sent for t in tenants}}
 
 
-PROOFS = {"budget": proof_budget, "dlp": proof_dlp, "kill": proof_kill, "local": proof_local, "mcp": proof_mcp,
-          "tenancy": proof_tenancy, "revoke": proof_revoke, "failclosed": proof_failclosed, "surface": proof_surface,
+PROOFS = {"budget": proof_budget, "dlp": proof_dlp, "kill": proof_kill, "local": proof_local,
+          "providerkeys": proof_providerkeys, "mcp": proof_mcp, "tenancy": proof_tenancy, "revoke": proof_revoke, "failclosed": proof_failclosed, "surface": proof_surface,
           "keys": proof_keys}
-ORDER = ["budget", "dlp", "kill", "local", "mcp", "tenancy", "revoke", "failclosed", "surface", "keys", "audit"]
+ORDER = ["budget", "dlp", "kill", "local", "providerkeys", "mcp", "tenancy", "revoke", "failclosed", "surface", "keys", "audit"]
 
 
 def main():

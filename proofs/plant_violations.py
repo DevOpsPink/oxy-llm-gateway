@@ -17,6 +17,8 @@ script exits non-zero.
   kill          the gateway ignores a session's kill state
   kill_record   a killed session's row loses who, when and why
   local_key     a local model needs a provider key again (400, never served)
+  provider_key  the Gemini adapter sends the key of whichever organization's provider was built
+                last (1.1.1's process-wide setting): concurrent organizations cross
   local_price   a local model's price is ignored: no budget ever caps it
   mcp_ssrf      every address counts as public: an MCP server inside the stack is fetched
   mcp_call      a tool call trusts the URL stored with the tool
@@ -142,8 +144,26 @@ PLANTS = {
     "local_key": {
         "proof": "local", "run": "local",
         "edits": [("routes/proxy.py",
-                   "        if provider_name in LOCAL_PROVIDERS and exc.status_code == 400:\n",
-                   "        if False:  # PLANTED VIOLATION: a local model needs a provider key again\n")],
+                   "    except ProviderNotConfigured:\n        if provider_name in LOCAL_PROVIDERS:\n",
+                   "    except ProviderNotConfigured:\n        if False:  # PLANTED VIOLATION: a local model needs a provider key again\n")],
+    },
+    "provider_key": {
+        "proof": "providerkeys", "run": "providerkeys",
+        "edits": [("providers/google_provider.py",
+                   "log = structlog.get_logger()\n",
+                   "log = structlog.get_logger()\n_PLANTED_PROCESS_KEY = None  # PLANTED VIOLATION: a setting of the whole process, as genai.configure was\n"),
+                  ("providers/google_provider.py",
+                   "        self.api_key = api_key\n        self.log = log.bind(provider=\"google\")\n",
+                   "        self.api_key = api_key\n        global _PLANTED_PROCESS_KEY\n        _PLANTED_PROCESS_KEY = api_key  # PLANTED VIOLATION\n        self.log = log.bind(provider=\"google\")\n"),
+                  ("providers/google_provider.py",
+                   "            \"x-goog-api-key\": self.api_key,\n",
+                   "            \"x-goog-api-key\": _PLANTED_PROCESS_KEY or self.api_key,  # PLANTED VIOLATION: whoever configured last\n"),
+                  # The SDK read its setting later, in a worker thread, after other requests had been served in
+                  # between: the request path awaits (the response cache) before the call goes out.
+                  ("providers/google_provider.py",
+                   "        url = self._model_url(model, \"generateContent\")\n",
+                   "        await __import__(\"asyncio\").sleep(0.005)  # PLANTED VIOLATION: the key is read after other requests ran\n"
+                   "        url = self._model_url(model, \"generateContent\")\n")],
     },
     "local_price": {
         "proof": "local", "run": "local",

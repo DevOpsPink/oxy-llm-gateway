@@ -91,6 +91,73 @@ async def test_a_failed_lookup_is_not_read_as_no_key(key_lookup):
     assert exc.value.status_code == 500
 
 
+@pytest.mark.asyncio
+async def test_only_a_missing_key_is_read_as_no_key(key_lookup, monkeypatch):
+    # A 400 from anywhere else in the lookup is not "no key": it stays an error. The 400 that
+    # does mean "no key" is its own exception, thrown in one place.
+    import routes.proxy as proxy
+
+    async def other_bad_request(organization_id, provider_name):
+        raise HTTPException(status_code=400, detail="something else is wrong with the request")
+
+    async def not_configured(organization_id, provider_name):
+        raise proxy.ProviderNotConfigured(provider_name, "no key for " + provider_name)
+
+    monkeypatch.setattr(proxy, "_provider_key_from_config", other_bad_request)
+    with pytest.raises(HTTPException) as exc:
+        await proxy.get_provider_api_key("org-1", "vllm")
+    assert exc.value.status_code == 400 and not isinstance(exc.value, proxy.ProviderNotConfigured)
+
+    monkeypatch.setattr(proxy, "_provider_key_from_config", not_configured)
+    assert await proxy.get_provider_api_key("org-1", "vllm") == NO_KEY_PLACEHOLDER
+    with pytest.raises(proxy.ProviderNotConfigured) as exc:
+        await proxy.get_provider_api_key("org-1", "openai")
+    assert exc.value.status_code == 400 and exc.value.provider_name == "openai"
+
+
+class VaultHttp:
+    """A providers row that points at a vault secret, and the vault's answer."""
+
+    def __init__(self, secret="kQ7x-Zw3-the-organizations-own-key-0123456789", fetch_status=200, vault_status=200):
+        self.secret, self.fetch_status, self.vault_status = secret, fetch_status, vault_status
+
+    async def get(self, url, params=None, headers=None, timeout=None):
+        return Res(self.fetch_status, [{"key_secret_id": "secret-1"}] if self.fetch_status == 200 else {"message": "db down"})
+
+    async def post(self, url, json=None, headers=None, timeout=None):
+        assert url.endswith("/rpc/fn_decrypt_provider_key"), url
+        return Res(self.vault_status, self.secret if self.vault_status == 200 else {"message": "vault down"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("env_key", [None, "AIzaSy-the-operators-env-key-0123456789abcd"])
+@pytest.mark.parametrize("failure", [None, "fetch", "vault"])
+async def test_no_part_of_a_provider_key_reaches_a_log_line(monkeypatch, env_key, failure):
+    # The organization's key from the vault, and the operator's from the environment (used when the
+    # lookup fails): neither, nor its first characters, is written to a log.
+    import structlog
+    from routes.proxy import get_provider_api_key
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    if env_key:
+        monkeypatch.setenv("GOOGLE_API_KEY", env_key)
+    http = VaultHttp(fetch_status=500 if failure == "fetch" else 200, vault_status=500 if failure == "vault" else 200)
+    monkeypatch.setattr(resources, "http_client", http)
+    with structlog.testing.capture_logs() as logs:
+        if failure and not env_key:
+            with pytest.raises(HTTPException) as exc:
+                await get_provider_api_key("org-1", "google")
+            assert exc.value.status_code == 500
+        else:
+            key = await get_provider_api_key("org-1", "google")
+            assert key == (env_key if failure else http.secret)
+    assert logs, "the lookup logged nothing at all"
+    text = repr(logs)
+    for secret in (http.secret, env_key):
+        if secret:
+            assert secret[:6] not in text, "a part of a key reached the log: %r" % secret[:6]
+
+
 def test_each_organizations_key_reaches_its_own_provider_instance():
     client = httpx.AsyncClient()
     a = provider_registry.get_provider_for_model("vllm/m", "key-of-organization-A", client)
