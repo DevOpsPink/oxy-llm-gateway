@@ -79,7 +79,7 @@ def main(out):
     with os.fdopen(fd, "w") as f:
         f.write(text)
     os.chmod(out, 0o600)
-    print("demo organization ready: %s, key %s..., agent session %s" % (email, key[:13], session_id))
+    print("demo organization ready: %s, agent session %s; the key is in %s" % (email, session_id, out))
 
 
 if __name__ == "__main__":

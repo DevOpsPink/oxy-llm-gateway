@@ -687,7 +687,7 @@ class BillingSimulator:
         print(f"\n{Colors.BLUE}🔧 Configuration:{Colors.ENDC}")
         print(f"   API URL: {API_URL}")
         print(f"   Supabase: {SUPABASE_URL[:40]}...")
-        print(f"   Webhook Secret: {STRIPE_WEBHOOK_SECRET[:15]}..." if STRIPE_WEBHOOK_SECRET else "   Webhook Secret: NOT SET")
+        print("   Webhook Secret: %s" % ("set" if STRIPE_WEBHOOK_SECRET else "NOT SET"))
         
         # Wait for API
         print(f"\n{Colors.BLUE}⏳ Checking API health...{Colors.ENDC}", end=" ", flush=True)

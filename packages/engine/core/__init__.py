@@ -79,6 +79,7 @@ try:
     RATE_LIMIT_MANAGEMENT_PER_MINUTE = _core_module.RATE_LIMIT_MANAGEMENT_PER_MINUTE
     AUTH_RATE_LIMIT_PER_MINUTE = _core_module.AUTH_RATE_LIMIT_PER_MINUTE
     DLP_PATTERNS = _core_module.DLP_PATTERNS
+    EMAIL_PATTERN = _core_module.EMAIL_PATTERN
     ResourceManager = _core_module.ResourceManager
     
 except Exception as e:
@@ -117,6 +118,7 @@ __all__ = [
     "RATE_LIMIT_MANAGEMENT_PER_MINUTE",
     "AUTH_RATE_LIMIT_PER_MINUTE",
     "DLP_PATTERNS",
+    "EMAIL_PATTERN",
     "ResourceManager",
     # Submodules (can be imported via from core.budget import ...)
     "budget",

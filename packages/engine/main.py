@@ -668,7 +668,7 @@ limiter = Limiter(key_func=get_remote_address)
 
 app = FastAPI(
     title="Oxy Engine API", 
-    version="1.1.0",
+    version="1.1.1",
     description="""
 # Oxy Engine - AI Control Plane
 
@@ -1346,7 +1346,8 @@ async def clear_user_cache(user_id: str):
     """ZOMBIE FUNCTION: Duplicate exists in routes/auth.py. Used by legacy endpoints in main.py."""
     try:
         res = await core.resources.http_client.get(
-            f"{SUPABASE_URL}/rest/v1/projects?select=id&user_id=eq.{user_id}&status=neq.deleted",
+            f"{SUPABASE_URL}/rest/v1/projects",
+            params={"select": "id", "user_id": f"eq.{user_id}", "status": "neq.deleted"},
             headers=get_supabase_headers()
         )
         res.raise_for_status()
@@ -1477,7 +1478,9 @@ async def management_status(request: Request, user_id: str = Depends(get_current
         )
         
         # Check if profile exists
-        profile_url = f"{SUPABASE_URL}/rest/v1/profiles?select=id&id=eq.{user_id}&limit=1"
+        # The id goes in params (encoded), never into the URL string itself.
+        profile_url = f"{SUPABASE_URL}/rest/v1/profiles"
+        profile_params = {"select": "id", "id": f"eq.{user_id}", "limit": "1"}
         
         # 🔎 DEBUGGER: Log profile query
         log.info(
@@ -1489,6 +1492,7 @@ async def management_status(request: Request, user_id: str = Depends(get_current
         
         res_profile = await core.resources.http_client.get(
             profile_url,
+            params=profile_params,
             headers=get_supabase_headers(prefer="count=exact", service_role=True),
             timeout=10.0
         )
@@ -2674,7 +2678,7 @@ async def health(request: Request):
     """
     health_status = {
         "status": "active",
-        "version": "1.1.0",
+        "version": "1.1.1",
         "timestamp": datetime.now(timezone.utc).isoformat()
     }
     

@@ -12,16 +12,21 @@ script exits non-zero.
   budget_ledger the old ledger: the budget worker moves the spend counter out of
                 Redis each cycle and a missing counter reads as zero
   dlp           the DLP scan reports nothing
+  dlp_email     the email pattern is the unbounded one again (quadratic on '%' * n)
+  dlp_jwt       the JWT pattern may start inside a base64url run again ('eyJ' * n)
   kill          the gateway ignores a session's kill state
   kill_record   a killed session's row loses who, when and why
   local_key     a local model needs a provider key again (400, never served)
   local_price   a local model's price is ignored: no budget ever caps it
+  mcp_ssrf      every address counts as public: an MCP server inside the stack is fetched
+  mcp_call      a tool call trusts the URL stored with the tool
   tenancy       agent and session headers are not checked against the key's organization
   revoke        revoking a key leaves its cached record in Redis
   failclosed    with Redis down, the budget check and the kill check fail open
   surface       browser roles may execute every function; webhooks loses RLS;
                 a policy lets anyone insert into sso_audit_log
   keys          the Redis cache is named by the raw API key
+  vault_iv      the vault encrypts as 1.1.0 did: AES-CBC, one all-zero IV, no integrity
   audit         request_logs rows are never written
   audit_revoke  the dashboard's revoke deletes the key and request_logs.api_key_id
                 cascades: the key's audit rows go with it (1.0.2 and before)
@@ -70,6 +75,23 @@ SEED_CHECK = (
     "end\n"
 )
 
+COMPAT = (ROOT / "db" / "supabase-compat.sql").read_text()
+
+
+def _statement(start, end):
+    i = COMPAT.index(start)
+    return COMPAT[i:COMPAT.index(end, i) + len(end)]
+
+
+# The vault as shipped, and as 1.1.0 had it: put back exactly what the file says afterwards.
+VAULT_NOW = (_statement("CREATE OR REPLACE FUNCTION vault.create_secret(", "$$;") + "\n"
+             + _statement("CREATE OR REPLACE VIEW vault.decrypted_secrets", "FROM vault.secrets;"))
+VAULT_OLD = (VAULT_NOW.replace("pgp_sym_encrypt(new_secret, vault._passphrase(), 'cipher-algo=aes256')",
+                               "encrypt(new_secret::BYTEA, vault._key(), 'aes')")
+             .replace("pgp_sym_decrypt(secret, vault._passphrase())",
+                      "convert_from(decrypt(secret, vault._key(), 'aes'), 'utf8')"))
+assert VAULT_OLD.count("'aes'") == VAULT_NOW.count("'aes'") + 2, "the vault plant's anchors moved"
+
 # name: proof that must fail, proofs to run, source edits (file, old, new), SQL (plant, undo), services to restart
 PLANTS = {
     "budget": {
@@ -89,6 +111,18 @@ PLANTS = {
         "edits": [("routes/proxy.py",
                    "    dlp_result = scan_for_secrets(messages)\n",
                    "    dlp_result = {\"threat_detected\": False, \"threat_type\": \"none\", \"threat_count\": 0, \"details\": []}  # PLANTED VIOLATION\n")],
+    },
+    "dlp_email": {
+        "proof": "dlp", "run": "dlp",
+        "edits": [("core.py",
+                   'EMAIL_PATTERN = r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\\.[A-Za-z]{2,63}"\n',
+                   'EMAIL_PATTERN = r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"  # PLANTED VIOLATION\n')],
+    },
+    "dlp_jwt": {
+        "proof": "dlp", "run": "dlp",
+        "edits": [("core.py",
+                   "    \"jwt\": r'(?<![a-zA-Z0-9_-])eyJ",
+                   "    \"jwt\": r'eyJ")],  # PLANTED VIOLATION
     },
     "kill": {
         "proof": "kill", "run": "kill",
@@ -118,6 +152,19 @@ PLANTS = {
                    "            \"completion_tokens_per_million\": price(\"LOCAL_COMPLETION_PRICE_PER_MILLION\"),\n",
                    "            \"prompt_tokens_per_million\": Decimal(\"0\"),  # PLANTED VIOLATION: the operator's price is ignored\n"
                    "            \"completion_tokens_per_million\": Decimal(\"0\"),\n")],
+    },
+    "mcp_ssrf": {
+        "proof": "mcp", "run": "mcp",
+        "edits": [("core/outbound_url.py",
+                   "    return ip.is_global and not (\n",
+                   "    return True or ip.is_global and not (  # PLANTED VIOLATION: every address counts as public\n")],
+    },
+    "mcp_call": {
+        "proof": "mcp", "run": "mcp",
+        "edits": [("routes/mcp.py",
+                   "            pinned = await check_outbound_url(mcp_url)\n",
+                   "            pinned = await check_outbound_url(mcp_url, allowed=[mcp_url.split(\"//\", 1)[-1].split(\"/\", 1)[0].split(\":\", 1)[0]])"
+                   "  # PLANTED VIOLATION: the stored URL is trusted\n")],
     },
     "tenancy": {
         "proof": "tenancy", "run": "tenancy",
@@ -161,6 +208,11 @@ PLANTS = {
         "edits": [("dependencies.py",
                    "    return api_key_cache_name_for_hash(hash_key(api_key))\n",
                    "    return f\"api_key:{api_key}\"  # PLANTED VIOLATION\n")],
+    },
+    "vault_iv": {
+        "proof": "keys", "run": "dlp,keys",
+        "sql": (VAULT_OLD, VAULT_NOW),
+        "edits": [],
     },
     "audit": {
         "proof": "audit", "run": "dlp,audit",

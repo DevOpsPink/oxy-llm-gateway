@@ -168,7 +168,12 @@ async def test_a_delete_that_removed_nothing_has_no_rows_and_is_not_an_error():
 @pytest.mark.asyncio
 async def test_another_organizations_mcp_server_keeps_its_tools(monkeypatch):
     """DELETE /v1/mcp/servers/{id} deleted the server's tools by server id, before the organization was looked at."""
+    import routes.mcp as mcp
     from routes.mcp import delete_mcp_server
+
+    async def admin(auth):  # the caller is the organization's owner (tests/test_mcp_ssrf.py checks the role)
+        return None
+    monkeypatch.setattr(mcp, "require_org_admin", admin)
     tables = {"mcp_servers": [{"id": "srv", "organization_id": ORG}],
               "tools": [{"id": "t1", "mcp_server_id": "srv"}]}
 

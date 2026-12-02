@@ -25,7 +25,9 @@ def rows(r, plants):
                         (b.get("after_counter_lost") or {}).get("served"), (b.get("after_counter_lost") or {}).get("requests")), b["ok"]))
     if "dlp" in r:
         d = r["dlp"]
-        rows.append(("dlp", "DLP", "%s secret types sent, %s reached the provider" % (d.get("secret_types"), d.get("reached_provider")), d["ok"]))
+        h = d.get("hostile_prompt") or {}
+        rows.append(("dlp", "DLP", "%s secret types sent, %s reached the provider; a %s-character prompt built for the patterns' worst case answered in %s s"
+                     % (d.get("secret_types"), d.get("reached_provider"), h.get("chars"), h.get("seconds")), d["ok"]))
     if "kill" in r:
         k = r["kill"]
         rows.append(("kill", "Kill switch", "%s requests after the kill, %s reached the provider; first blocked response %s ms after the call"
@@ -36,6 +38,12 @@ def rows(r, plants):
                      % (l.get("requests"), l.get("model"), l.get("budget_usd"), l.get("served_by_server"), l.get("max_affordable"),
                         l.get("overspend_usd"), (l.get("dlp") or {}).get("secret_types"), (l.get("dlp") or {}).get("reached_server"),
                         len((l.get("kill") or {}).get("statuses_after") or []), (l.get("kill") or {}).get("reached_server_after_kill")), l["ok"]))
+    if "mcp" in r:
+        m = r["mcp"]
+        refused = m.get("refused") or {}
+        rows.append(("mcp", "MCP servers", "%s addresses inside the stack refused at registration (%s answered 400), a stored one refused at the call (HTTP %s); %s requests reached inside; the operator's named server registered and called (HTTP %s, %s)"
+                     % (len(refused), sum(1 for v in refused.values() if v.get("status") == 400), m.get("stored_url_call_status"),
+                        len(m.get("reached_inside") or []), (m.get("allowed") or {}).get("status"), m.get("allowed_call_status")), m["ok"]))
     if "tenancy" in r:
         t = r["tenancy"]
         rows.append(("tenancy", "Tenancy", "%s requests with another tenant's agent and session ids: %s refused, %s reached the provider"
@@ -56,8 +64,11 @@ def rows(r, plants):
                         len(s.get("tables_without_rls") or []), len(s.get("policies_open_to_browser_roles") or [])), s["ok"]))
     if "keys" in r:
         k = r["keys"]
-        rows.append(("keys", "Keys at rest", "%s tenant keys checked against every name and value of %s Redis keys: %s found"
-                     % (k.get("tenant_keys_checked"), k.get("redis_keys_scanned"), len(k.get("tenants_whose_key_is_in_redis") or [])), k["ok"]))
+        v = k.get("vault") or {}
+        rows.append(("keys", "Keys at rest", "%s tenant keys checked against every name and value of %s Redis keys: %s found; "
+                     "the vault stored one secret twice as %s different ciphertexts, a changed byte %s"
+                     % (k.get("tenant_keys_checked"), k.get("redis_keys_scanned"), len(k.get("tenants_whose_key_is_in_redis") or []),
+                        v.get("same_secret_twice_distinct_ciphertexts"), "refused" if v.get("changed_byte_refused") else "**accepted**"), k["ok"]))
     if "audit" in r:
         a = r["audit"]
         lim, rev = a.get("rate_limited") or {}, a.get("revoke_keeps_rows") or {}

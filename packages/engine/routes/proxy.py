@@ -61,6 +61,7 @@ from core import (
     SUPABASE_URL,
     RATE_LIMIT_PER_MINUTE,
     DLP_PATTERNS,  # DLP scanning patterns (ALWAYS ENABLED)
+    EMAIL_PATTERN,
 )
 from core.control import ControlUnavailable, check_execution_allowed, is_session_terminated, get_org_status
 from dependencies import (
@@ -813,7 +814,11 @@ def scan_for_secrets(messages: list) -> dict:
     
     # Heuristic combo: email + api_key-like token should count as a threat.
     # We deliberately do NOT flag email-only. This is only used when both signals exist.
-    email_matches = re.findall(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", all_content)
+    # Linear in the prompt's length: a match starts only where a run of address
+    # characters starts, and each part is bounded by the RFC's lengths. The old
+    # pattern restarted at every character of a long run ('%' * n): quadratic, and
+    # 200,000 characters held the event loop for about 45 s (tests/test_dlp_linear.py).
+    email_matches = re.findall(EMAIL_PATTERN, all_content)
     api_key_like_matches = re.findall(r"api_key\s*=\s*[A-Za-z0-9_\-]{8,}", all_content, re.IGNORECASE)
     if email_matches and api_key_like_matches:
         threat_detected = True
