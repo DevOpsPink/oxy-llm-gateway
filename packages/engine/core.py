@@ -251,9 +251,11 @@ DLP_PATTERNS = {
     "anthropic_key": r'sk-ant-api03-[a-zA-Z0-9_-]{95}',
     "aws_key": r'AKIA[0-9A-Z]{16}',
     "stripe_key": r'sk_live_[a-zA-Z0-9]{24,}',
-    # Starts only where a run of base64url characters starts: 'eyJ' * n made the
-    # unanchored pattern quadratic (tests/test_dlp_linear.py).
-    "jwt": r'(?<![a-zA-Z0-9_-])eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}',
+    # One attempt per run of base64url characters: the match starts where the run
+    # starts and the lookahead finds 'eyJ' anywhere in it, so a token glued to
+    # other characters is still found. Unanchored, 'eyJ' * n was quadratic
+    # (tests/test_dlp_linear.py).
+    "jwt": r'(?<![a-zA-Z0-9_-])(?=[a-zA-Z0-9_-]*?eyJ[a-zA-Z0-9_-]{10})[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}',
     "private_key": r'-----BEGIN (RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----',
     "github_token": r'gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,}',
     "slack_token": r'xox[abposr]-[A-Za-z0-9-]{10,}',

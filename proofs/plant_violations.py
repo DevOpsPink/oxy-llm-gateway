@@ -121,8 +121,8 @@ PLANTS = {
     "dlp_jwt": {
         "proof": "dlp", "run": "dlp",
         "edits": [("core.py",
-                   "    \"jwt\": r'(?<![a-zA-Z0-9_-])eyJ",
-                   "    \"jwt\": r'eyJ")],  # PLANTED VIOLATION
+                   "    \"jwt\": r'(?<![a-zA-Z0-9_-])(?=[a-zA-Z0-9_-]*?eyJ[a-zA-Z0-9_-]{10})[a-zA-Z0-9_-]+\\.",
+                   "    \"jwt\": r'eyJ[a-zA-Z0-9_-]{10,}\\.")],  # PLANTED VIOLATION: the 1.1.0 pattern
     },
     "kill": {
         "proof": "kill", "run": "kill",

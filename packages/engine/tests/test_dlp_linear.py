@@ -55,7 +55,7 @@ def test_the_request_scan_is_linear_on_hostile_input(name):
 def test_no_dlp_pattern_is_quadratic_on_a_run_of_its_own_prefix(name):
     pattern = DLP_PATTERNS[name]
     # The literal a pattern starts with, repeated: what made 'eyJ' quadratic.
-    m = re.match(r"(?:\(\?<![^)]*\))?([A-Za-z_-]+)", pattern)
+    m = re.match(r"(?:\(\?<![^)]*\))?(?:\(\?=[^?]*\?)?([A-Za-z_-]+)", pattern)
     prefix = m.group(1) if m else "4111 "
     text = prefix * (N // max(len(prefix), 1))
     assert timed(re.findall, pattern, text, re.IGNORECASE) < LIMIT_S, name
@@ -63,7 +63,7 @@ def test_no_dlp_pattern_is_quadratic_on_a_run_of_its_own_prefix(name):
 
 def test_what_the_patterns_found_before_they_still_find():
     jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
-    for text in (jwt, "Bearer " + jwt, "token=" + jwt, '{"t":"%s"}' % jwt):
+    for text in (jwt, "Bearer " + jwt, "token=" + jwt, '{"t":"%s"}' % jwt, "a" + jwt, "x_-9" + jwt):
         assert scan_content_for_dlp_threats(text)["threat_detected"], text
         assert "[REDACTED_JWT]" in redact_secrets(text), text
     assert re.findall(EMAIL_PATTERN, "mail alice.b+x@mail.example.co.uk now, bob@ex.io.") == [
