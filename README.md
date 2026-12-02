@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/heyvaldemar/oxy-llm-gateway/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/heyvaldemar/oxy-llm-gateway/actions/workflows/ci.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/heyvaldemar/oxy-llm-gateway/badge)](https://scorecard.dev/viewer/?uri=github.com/heyvaldemar/oxy-llm-gateway)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17376/badge)](https://www.bestpractices.dev/projects/17376)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![proofs, last 30 days](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fheyvaldemar%2Foxy-llm-gateway%2Fstatus%2Fbadge-days.json)](https://github.com/heyvaldemar/oxy-llm-gateway/blob/status/status.json)
 [![proofs](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fheyvaldemar%2Foxy-llm-gateway%2Fstatus%2Fbadge-checks.json)](https://github.com/heyvaldemar/oxy-llm-gateway/blob/status/status.json)
@@ -16,7 +17,7 @@ The last two badges are not typed by hand: they are CI's proofs over the last 30
 
 A complete control plane for LLM traffic, split across:
 
-- **`packages/engine`** — FastAPI gateway exposing an OpenAI-compatible `/v1/chat/completions` endpoint with provider routing (OpenAI, Anthropic, Gemini, and any OpenAI-compatible endpoint through `OPENAI_API_BASE`), per-project budgets, response caching, DLP, kill switch, audit logs, and cost attribution. 455 offline unit tests.
+- **`packages/engine`** — FastAPI gateway exposing an OpenAI-compatible `/v1/chat/completions` endpoint with provider routing (OpenAI, Anthropic, Gemini, and any OpenAI-compatible endpoint through `OPENAI_API_BASE`), per-project budgets, response caching, DLP, kill switch, audit logs, and cost attribution. 546 offline unit tests.
 - **`packages/ui`** — Next.js dashboard for keys, agents, budgets, privacy modes, audit logs, billing, intelligence, and playground.
 - **`db/`** — Postgres golden schema plus a Supabase-compatibility shim so the same code runs on either a hosted Supabase project or a local self-hosted stack.
 - **`docker-compose.yml`** — the local stack: Postgres, PostgREST, GoTrue (auth), Mailpit (local mail for magic links), nginx (URL-shape adapter), Redis, the engine with six background workers, and the UI.
@@ -193,7 +194,7 @@ Oxy speaks the OpenAI API on both sides, so an inference gateway like the second
 | No API key is stored in Redis | 13 tenants' keys checked against every name and value of 71 Redis keys: 0 found |
 | Every request is audited | 987 requests sent with a valid key by the proofs above, 987 `request_logs` rows, refusals included, 5 of them refused by the burst limit (429). A key revoked in the dashboard kept all 4 of its rows; `request_logs.api_key_id` is `ON DELETE SET NULL` |
 
-`proofs/plant_violations.py` then plants, one at a time, the bug each proof exists for (a non-atomic reservation, the old spend ledger that reset every minute, DLP switched off, the kill state ignored, another tenant's ids accepted, a revoked key left in the cache, fail-open checks when Redis is down, the database functions and an open policy re-granted to the browser roles, the cache named by the raw key, audit writes dropped, a dashboard revoke that deletes the key and cascades its audit rows, a burst-limited request left without its row, a killed session's row that forgets who killed it and why, a local model that needs a provider key again, a local model's price ignored), requires that proof to fail, and restores the code. CI runs both on every push and daily (job **Proofs, each shown its planted violation**) and keeps the JSON; the branch `status` keeps the last 30 days.
+`proofs/plant_violations.py` then plants, one at a time, the bug each proof exists for (a non-atomic reservation, the old spend ledger that reset every minute, DLP switched off, the email and JWT patterns made quadratic again, the kill state ignored, another tenant's ids accepted, a revoked key left in the cache, fail-open checks when Redis is down, the database functions and an open policy re-granted to the browser roles, the cache named by the raw key, audit writes dropped, a dashboard revoke that deletes the key and cascades its audit rows, a burst-limited request left without its row, a killed session's row that forgets who killed it and why, a local model that needs a provider key again, a local model's price ignored, every address counted as public for an MCP server, a tool call that trusts the stored URL, the vault's old AES-CBC with one all-zero IV), requires that proof to fail, and restores the code. CI runs both on every push and daily (job **Proofs, each shown its planted violation**) and keeps the JSON; the branch `status` keeps the last 30 days.
 
 ```bash
 docker compose -f docker-compose.yml -f proofs/docker-compose.proofs.yml up -d --build --wait
@@ -207,7 +208,7 @@ Every number in this table comes from one run: CI run [46221596183](https://gith
 
 - **No SLAs.** Uptime, latency, retention, savings, and security are all best-effort.
 - **Intelligence, optimizer, forecasts, and scores are heuristic.** Treat them as advisory, not billing truth or compliance certification.
-- **The vault shim uses pgcrypto AES with a configurable key.** It is intentionally weaker than Supabase's pgsodium-backed Vault. Review `db/supabase-compat.sql` before storing real provider keys in it.
+- **The vault shim uses pgcrypto's OpenPGP symmetric encryption with a configurable key** (AES-256, a fresh salt and IV per secret, a changed ciphertext fails to decrypt). It is not an AEAD construction and is weaker than Supabase's pgsodium-backed Vault. Review `db/supabase-compat.sql` before storing real provider keys in it.
 - **Email auto-confirm is on by default** so signups work without SMTP. Disable `GOTRUE_MAILER_AUTOCONFIRM` and configure SMTP for any deployment that handles real users.
 - **A budget is the project's total spend**, not a monthly allowance: nothing resets it. The Redis counter is the ledger; the budget worker copies it to `projects.current_spend` every 60 s, and if Redis loses the counter it resumes from that copy, so at most the last minute's spend can be spent again.
 - **Not wired in this release.** These have code or schema in the repository but do not work end to end, and the dashboard does not offer them: accepting team invitations (`/management/team/invite/accept` answers 501; an operator adds members in `organization_members`); SSO sign-in (`/auth/sso/callback` answers 501, three database functions are missing); exporting a user's data (`/management/export-data` answers 501, its database function is missing); delivery to registered webhooks, and Slack, Discord and Zapier alerts other than the budget's; cost-spike auto-suspend (the worker reads a column that does not exist); scheduled deletion by the retention window; approving an MCP tool call; redeeming referral credits; cost attribution tags (nothing writes them); key-rotation headers; enforcing agent budgets, team-member caps and per-tool MCP limits.
@@ -219,7 +220,7 @@ Every number in this table comes from one run: CI run [46221596183](https://gith
 - Frontend: Next.js 16 (App Router, Turbopack), TypeScript strict, supabase-js + `@supabase/ssr`, Radix UI primitives, Tailwind
 - Data: Postgres 16, PostgREST 12, GoTrue (Supabase Auth) v2
 - Infra: docker-compose, nginx (path adapter), Caddy for TLS
-- Tests: pytest (491 offline tests), Playwright + Vitest on the UI
+- Tests: pytest (546 offline tests), Playwright + Vitest on the UI
 
 ## Repository layout
 
@@ -244,7 +245,7 @@ oxy/
 ## Running the tests
 
 ```bash
-make test-core          # 491 offline unit tests, a few seconds
+make test-core          # 546 offline unit tests, about ten seconds
 make test-integration   # requires a running engine + live external services
 ```
 
@@ -265,7 +266,7 @@ The dev stack ships local defaults in `docker-compose.yml`; `packages/engine/.en
 | `SUPABASE_URL` | Point engine at hosted Supabase or local nginx (default `http://nginx-postgrest:8080`) |
 | `SUPABASE_SERVICE_KEY` | Service-role JWT signed with `SUPABASE_JWT_SECRET` |
 | `SUPABASE_JWT_SECRET` | Shared between GoTrue, PostgREST, and JWTs (default is dev-only) |
-| `SUPABASE_VAULT_KEY` | AES key for `vault.create_secret` in the compat shim |
+| `SUPABASE_VAULT_KEY` | key for `vault.create_secret` (pgp_sym_encrypt) in the compat shim |
 | `REDIS_URL` / `REDIS_PASSWORD` | Cache and atomic state |
 | `AUTHENTICATOR_PASSWORD` | PostgREST's database password. Unset, the database's first boot generates one (`db/03-authenticator-password.sh`) |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY` | Optional org-wide provider keys (or configure them per organization in the UI) |

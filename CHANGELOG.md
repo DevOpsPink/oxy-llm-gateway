@@ -1,5 +1,37 @@
 # Changelog
 
+## [1.1.1] - 2026-12-02
+
+Security fixes. Code scanning (CodeQL) pointed at four places; reading around them found two more of the same kind and a weak cipher in the vault shim. Each fix has a test that fails on 1.1.0, three have a proof with planted violations, and the security page now says what the code does.
+
+### Security
+
+- An MCP server's URL could point inside the stack. `POST /v1/mcp/servers` fetched `<server_url>/mcp/tools` for whatever URL it was sent: the engine's own Redis, PostgREST and GoTrue, a cloud's metadata service, any address of the stack's network, and the answer or the error came back to the caller. `POST /v1/mcp/invoke` posted to the stored URL with no check at all. Both now go through `core/outbound_url.py`: http or https only, no credentials in the URL, the name resolved once and every address it resolves to public (not loopback, private, link-local, CGNAT, multicast or reserved), the request sent to the address that was checked with the name in the Host header and in TLS, redirects not followed. A server inside the operator's own network is allowed by naming it in `MCP_ALLOWED_HOSTS` (host or host:port, comma-separated). The route's docstring said only owners and admins register servers and nothing checked it; registering, changing and deleting a server now need an owner or admin. The approval notice's Slack webhook goes only to Slack's own host, as the alert channels' do (`tests/test_outbound_url.py`, `tests/test_mcp_ssrf.py`).
+- One request could hold the gateway for minutes. Two DLP patterns were quadratic: the email pattern of the email + `api_key=` combination on a long run of address characters (`'%' * n`), and the JWT pattern on `'eyJ' * n`. The scan runs on the event loop before the provider is called and a message may be a million characters, and the time grows with the square of the length: a prompt of 200,000 characters of either held every other request for about 45 s, so a million-character message would hold it for about 18 minutes. Both are linear now: a match starts only where a run of its characters starts, and the email's parts are bounded by the RFC's lengths. Every DLP pattern is timed on a run of its own prefix (`tests/test_dlp_linear.py`).
+- The vault shim encrypted provider keys with AES-CBC under one all-zero IV and no integrity check (`encrypt(..., 'aes')`): equal keys had equal ciphertexts, and a changed ciphertext decrypted to something else. It now uses pgcrypto's OpenPGP symmetric encryption, `pgp_sym_encrypt` with AES-256: a fresh salt and IV for every secret, and a modification-detection code, so a changed ciphertext fails to decrypt. pgcrypto has no AEAD mode; this is the strongest it offers. A fresh database gets it; an existing one re-encrypts its secrets once, then applies the vault part of `db/supabase-compat.sql` (`vault._passphrase`, `vault._key`, `vault.create_secret`, `vault.decrypted_secrets`). A second run fails and changes nothing:
+  ```sql
+  UPDATE vault.secrets SET updated_at = NOW(), secret = pgp_sym_encrypt(
+    convert_from(decrypt(secret, vault._key(), 'aes'), 'utf8'),
+    COALESCE(NULLIF(current_setting('app.vault_key', true), ''), 'oxy-local-vault-dev-key-please-override-in-prod'),
+    'cipher-algo=aes256');
+  ```
+- The dunning e-mail templates rendered with jinja2's autoescape off, and the recipient's name is what they typed into their profile: markup in it went into the e-mail as markup. They escape now. The worker belongs to the optional billing code and is not wired in this release (`tests/test_dunning_autoescape.py`).
+- No part of a secret in a log line: the engine logged the first 20 characters of the service key at startup, the Codespaces demo setup printed the first characters of the demo key, and two integration simulators printed a webhook secret's prefix and a whole malformed key.
+- `/management/status` and the user-cache cleanup put the user id into the PostgREST URL by string formatting; it goes in encoded query parameters now. The id comes from GoTrue, so nothing could be injected, but the URL no longer depends on it.
+
+### Proofs
+
+- A new proof, **mcp**: four addresses inside the stack (the fake provider under its own name, the loopback, the metadata address, Redis) are refused at registration and nothing reaches them; a URL stored before the check is refused when its tool is called; the server the operator named (`mcp-allowed:9000`, the fake's alias in the proofs overlay) is registered and called. Two planted violations, `mcp_ssrf` (every address counts as public) and `mcp_call` (a call trusts the stored URL).
+- **dlp** sends a 400,000-character prompt built for the old patterns' worst case and requires an answer within 10 s (0.1 s here; 43 to 45 s with either old pattern planted back: `dlp_email`, `dlp_jwt`).
+- **keys** checks the vault: one secret stored twice gives two ciphertexts, the view gives it back, a changed byte is refused. Planted violation `vault_iv`: the 1.1.0 cipher.
+- Eleven proofs and twenty planted violations.
+
+### Changed
+
+- The security page said API keys are stored as bcrypt hashes and cached responses encrypted with AES-GCM. They are SHA-256 hashes (a key carries at least 128 random bits, so a slow hash adds nothing) and Fernet. It also said request logs are deleted on the retention window (the window is stored; deletion on a schedule is not wired), that DLP flags emails (only with an `api_key=` token), that credit redemptions run in Lua (the budget's reservation, adjustment and refund do), and that the UI sends HSTS and a CSP (the bundled Caddyfile adds them). It says what the code does now, and names the outbound check.
+- Development tools: pytest 9.0.3 or later and black 26.10.1 or later, past their advisories; cross-spawn 7.1.2 in the UI's build tooling (GHSA-ghv9-86vm-4v8m, Windows only); jinja2 for the template test. The README and CONTRIBUTING give one test count, 546.
+- The README carries the OpenSSF Best Practices badge.
+
 ## [1.1.0] - 2026-11-29
 
 Local models work through the gateway. Models named `vllm/`, `ollama/`, `docker/` or `local/` reach the adapters that were already in `providers/`, with the same budgets, DLP, kill switch and audit as any hosted model, and a CI proof measures it. One change is Tatiana Mikhaleva's, #42: the dashboard says a 402 means the budget is spent.

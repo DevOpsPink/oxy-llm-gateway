@@ -16,14 +16,15 @@ Oxy is Apache 2.0 software and a reference implementation, not a hosted or certi
 
 ## How Oxy handles secrets and data
 
-- **Provider API keys** are stored through `vault.create_secret`. On the bundled self-hosted stack that is the pgcrypto AES shim in `db/supabase-compat.sql`, keyed by `SUPABASE_VAULT_KEY`; it is weaker than Supabase's pgsodium-backed Vault. On a hosted Supabase project, Supabase Vault is used.
-- **Oxy API keys** are stored as SHA-256 hashes (`api_keys.key_hash`); only the prefix is shown after creation.
+- **Provider API keys** are stored through `vault.create_secret`. On the bundled self-hosted stack that is the pgcrypto shim in `db/supabase-compat.sql`, keyed by `SUPABASE_VAULT_KEY`: OpenPGP symmetric encryption (`pgp_sym_encrypt`, AES-256, a fresh salt and IV for every secret, and a modification-detection code, so a changed ciphertext fails to decrypt). It is not an AEAD construction and it is weaker than Supabase's pgsodium-backed Vault; up to 1.1.0 the shim used AES-CBC with one all-zero IV and no integrity check (an existing database re-encrypts with the statement in the CHANGELOG, 1.1.1). On a hosted Supabase project, Supabase Vault is used.
+- **Oxy API keys** are stored as SHA-256 hashes (`api_keys.key_hash`); only the prefix is shown after creation. A key carries at least 128 random bits, so a deliberately slow password hash would add nothing and cost time on every request.
 - **Tenant isolation** relies on Postgres row-level security policies in `db/schema.sql`.
 - **Prompt logging** follows the organization's privacy mode: `metadata_only` by default, `zero_prompt_logging` or `debug_full` on request. See `docs/security/privacy-modes.md`.
-- **DLP** is regex-based: card numbers, API-key-like strings and email addresses are detected before a request leaves the gateway. It is a heuristic, not a guarantee. See `docs/security/dlp-checks.md`.
+- **DLP** is regex-based: card numbers, API-key-like strings and JWTs are detected before a request leaves the gateway, and an email address together with an `api_key=` token. Every pattern is linear in the prompt's length (up to 1.1.0 two were quadratic: one long prompt held the gateway for minutes). It is a heuristic, not a guarantee. See `docs/security/dlp-checks.md`.
 - **Cached responses** in Redis are encrypted with Fernet (`security_utils.py`).
 - **Budgets** are reserved and settled with atomic Redis Lua scripts, so concurrent requests cannot overspend a cap. A budget that cannot be checked (Redis down) is not spent: the request is refused with 503 and recorded.
 - **Agent and session headers** (`X-Oxy-Agent-Id`, `X-Oxy-Session-Id`) are checked against the API key's organization; another tenant's ids are refused with 403. A killed session is refused whether or not Redis still holds its kill flag: the session's row in Postgres decides.
+- **MCP servers** are registered and called only at a public address, or at one inside the operator's network named in `MCP_ALLOWED_HOSTS`; the name is resolved once, every address it resolves to is checked, the request goes to the checked address, and redirects are not followed (`core/outbound_url.py`). Only an organization's owners and admins register, change or delete them.
 - **Oxy API keys in Redis**: the cache is named by the key's SHA-256 and the key itself is encrypted inside the record; no key appears in Redis in plain text. Revoking a key drops its cached record at once.
 
 ## Local defaults are for local use only
