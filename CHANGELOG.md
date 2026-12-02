@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.1.3] - 2026-12-02
+
+A provider's error is an answer again. Three places handed `log_error_safe` a response body alone, and the function takes a logger, an event name and an exception, so the handler written to turn an error status into an answer raised a TypeError instead.
+
+### Fixed
+
+- Every error status from OpenAI (a refused key, an exhausted quota, a rate limit, a server error) reached the caller as `500 PROVIDER_UNKNOWN_ERROR` "Provider request failed" instead of its own status with `PROVIDER_HTTP_ERROR`, and so did the same statuses from any provider whose adapter lets `httpx.HTTPStatusError` through to the request path (Anthropic's does). The cause was `log_error_safe(body)` in `providers/openai_provider.py` (twice) and `routes/proxy.py`. `security_utils.safe_text(text, limit, scrub)` is what those calls wanted: a body fit for a log line, with the key the request was sent with removed from it (a server may echo a key of any shape), withheld whole when it still carries a secret, else cut to `limit` characters. The three calls pass their key as `scrub`.
+- What counts as a secret is the same for an exception's message and for a body, and is a little wider than it was: markers are matched in any case, and `api-key`, `secret=` and Google's `AIza` prefix join `sk-`, `Bearer `, `Authorization:`, `password=`, `token=`, `apikey=` and `api_key=`. `log_error_safe` applies the rule through `safe_text`, so its 46 other callers get it too.
+- An error in an OpenAI stream never reached the log: the handler read the error's body after the stream had closed. The body is read while the stream is open, and the status and the body, redacted, are logged before the error is raised.
+- Every `log_error_safe` call in the engine was checked, 49 of them: 46 were right. `tests/test_provider_error_path.py` fails on a call without its logger, event and exception, and on the provider errors above (26 tests, all failing on 1.1.2).
+
 ## [1.1.2] - 2026-12-02
 
 Gemini requests leave with their own organization's key. The adapter handed its key to Google's SDK through a setting of the whole process, so requests of two organizations in flight together could cross; it now sends each request's key in that request's header. Looking at it turned up two more faults on the same path, and the lookup of a provider's key got stricter.

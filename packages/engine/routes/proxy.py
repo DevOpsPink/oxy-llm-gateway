@@ -72,7 +72,7 @@ from dependencies import (
     auth_scheme,
     hash_key,
 )
-from security_utils import log_error_safe
+from security_utils import log_error_safe, safe_text
 from providers import provider_registry, ProviderHTTPError, PricingEngine
 from core.costs import calculate_cost, record_request
 from core.privacy_logging import DEFAULT_MODE
@@ -2253,7 +2253,7 @@ async def chat_completions_proxy(
         )
     except httpx.HTTPStatusError as e:
         status_code = e.response.status_code if e.response else 502
-        safe_body = log_error_safe(e.response.text)[:500] if e.response else "no_response_body"
+        safe_body = safe_text(e.response.text, 500, scrub=(provider_api_key,)) if e.response else "no_response_body"
         log.error(
             "provider_http_error",
             user_id=user_id,

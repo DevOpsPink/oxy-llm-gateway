@@ -6,6 +6,7 @@ Critical security utilities for protecting sensitive data.
 Features:
 - SecretString: Protected string wrapper that prevents accidental logging
 - log_error_safe: Safe error logging without secret leakage
+- safe_text: A response body or message fit for a log line
 - Encryption utilities for Redis cache
 
 Author: Oxy contributors
@@ -88,6 +89,41 @@ class SecretString:
         raise RuntimeError("Cannot unpickle SecretString")
 
 
+WITHHELD = "[REDACTED ERROR MESSAGE - CONTAINS SECRETS]"
+
+# Anything containing one of these (in any case) is withheld whole: a body that echoes a key, a
+# header or a credential is not worth the part of it that is harmless.
+SECRET_MARKERS = (
+    "sk-proj-", "sk-", "bearer ", "authorization:",
+    "password=", "token=", "apikey=", "api_key=", "api-key", "secret=",
+)
+# Google API keys start with this exact, case-sensitive prefix.
+GOOGLE_KEY_PREFIX = "AIza"
+
+
+def safe_text(text: Any, limit: int = 200, scrub: tuple = ()) -> str:
+    """
+    A piece of text fit for a log line or an error: the values in `scrub` replaced, withheld
+    whole when it still looks like it carries a secret, else cut to `limit` characters.
+
+    This is what to call on an upstream response body, with the key the request was sent
+    with in `scrub`: a server may echo a key of any shape, and only the caller knows it.
+    log_error_safe, which takes a logger, an event name and an exception, is for exceptions
+    (1.1.2 and before had three calls that handed it a body alone and so raised a TypeError
+    instead of logging).
+    """
+    text = text if isinstance(text, str) else str(text)
+    for secret in scrub:
+        if secret and isinstance(secret, str):
+            text = text.replace(secret, "[redacted]")
+    lowered = text.lower()
+    if GOOGLE_KEY_PREFIX in text or any(marker in lowered for marker in SECRET_MARKERS):
+        return WITHHELD
+    if len(text) > limit:
+        return text[:limit] + "... (truncated)"
+    return text
+
+
 def log_error_safe(
     logger: structlog.BoundLogger,
     event: str,
@@ -118,28 +154,10 @@ def log_error_safe(
             log_error_safe(log, "api_call_failed", e, user_id=user_id)
             raise HTTPException(...)
     """
-    error_type = type(exc).__name__
-    error_message = str(exc)
-    
-    # Redact known secret patterns
-    secret_patterns = [
-        "sk-proj-", "sk-", "Bearer ", "Authorization:",
-        "password=", "token=", "apikey=", "api_key="
-    ]
-    
-    for pattern in secret_patterns:
-        if pattern in error_message:
-            error_message = "[REDACTED ERROR MESSAGE - CONTAINS SECRETS]"
-            break
-    
-    # Truncate to prevent log flooding
-    if len(error_message) > 200:
-        error_message = error_message[:200] + "... (truncated)"
-    
     logger.error(
         event,
-        error_type=error_type,
-        error_message=error_message,
+        error_type=type(exc).__name__,
+        error_message=safe_text(str(exc), 200),
         exc_info=False,  # CRITICAL: Do not log stack trace
         **context
     )
