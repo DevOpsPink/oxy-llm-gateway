@@ -239,6 +239,18 @@ LOCAL_PROVIDERS = {"ollama", "vllm", "docker", "local"}
 from providers.local_provider import NO_KEY_PLACEHOLDER as LOCAL_PROVIDER_PLACEHOLDER_KEY
 
 
+class ProviderNotConfigured(HTTPException):
+    """No key for this provider: none in the organization's provider settings, none in the environment.
+
+    A 400 for the caller, and the only thing get_provider_api_key reads as "no key" for a
+    local provider. Every other failure of the lookup (the database, the vault) stays what it is.
+    """
+
+    def __init__(self, provider_name: str, detail: str):
+        super().__init__(status_code=400, detail=detail)
+        self.provider_name = provider_name
+
+
 async def get_provider_api_key(organization_id: str, provider_name: str) -> str:
     """The provider's key for this organization; a local provider that has none is not an error.
 
@@ -247,8 +259,8 @@ async def get_provider_api_key(organization_id: str, provider_name: str) -> str:
     """
     try:
         return await _provider_key_from_config(organization_id, provider_name)
-    except HTTPException as exc:
-        if provider_name in LOCAL_PROVIDERS and exc.status_code == 400:
+    except ProviderNotConfigured:
+        if provider_name in LOCAL_PROVIDERS:
             return LOCAL_PROVIDER_PLACEHOLDER_KEY
         raise
 
@@ -319,8 +331,7 @@ async def _provider_key_from_config(organization_id: str, provider_name: str) ->
                 log.warning(
                     "provider_key_env_fallback",
                     provider=provider_name,
-                    reason="supabase_fetch_failed",
-                    key_prefix=env_fallback_key[:10]
+                    reason="supabase_fetch_failed"
                 )
                 return env_fallback_key
             raise HTTPException(
@@ -334,8 +345,7 @@ async def _provider_key_from_config(organization_id: str, provider_name: str) ->
                 log.info(
                     "provider_key_env_fallback",
                     provider=provider_name,
-                    reason="not_configured_in_db",
-                    key_prefix=env_fallback_key[:10]
+                    reason="not_configured_in_db"
                 )
                 return env_fallback_key
             env_var_hint = {
@@ -343,9 +353,9 @@ async def _provider_key_from_config(organization_id: str, provider_name: str) ->
                 "anthropic": "ANTHROPIC_API_KEY",
                 "google": "GOOGLE_API_KEY",
             }.get(provider_name, f"{provider_name.upper()}_API_KEY")
-            raise HTTPException(
-                status_code=400,
-                detail=f"Provider '{provider_name}' not configured. Add your API key in Settings or set {env_var_hint} for local development."
+            raise ProviderNotConfigured(
+                provider_name,
+                f"Provider '{provider_name}' not configured. Add your API key in Settings or set {env_var_hint} for local development."
             )
         
         key_secret_id = rows[0].get('key_secret_id')
@@ -354,8 +364,7 @@ async def _provider_key_from_config(organization_id: str, provider_name: str) ->
                 log.warning(
                     "provider_key_env_fallback",
                     provider=provider_name,
-                    reason="missing_key_reference",
-                    key_prefix=env_fallback_key[:10]
+                    reason="missing_key_reference"
                 )
                 return env_fallback_key
             raise HTTPException(
@@ -383,8 +392,7 @@ async def _provider_key_from_config(organization_id: str, provider_name: str) ->
                 log.warning(
                     "provider_key_env_fallback",
                     provider=provider_name,
-                    reason="vault_decryption_failed",
-                    key_prefix=env_fallback_key[:10]
+                    reason="vault_decryption_failed"
                 )
                 return env_fallback_key
             raise HTTPException(
@@ -411,8 +419,7 @@ async def _provider_key_from_config(organization_id: str, provider_name: str) ->
                 log.warning(
                     "provider_key_env_fallback",
                     provider=provider_name,
-                    reason="vault_decryption_empty",
-                    key_prefix=env_fallback_key[:10]
+                    reason="vault_decryption_empty"
                 )
                 return env_fallback_key
             raise HTTPException(
@@ -422,8 +429,7 @@ async def _provider_key_from_config(organization_id: str, provider_name: str) ->
         
         log.info("provider_key_decrypted",
                 organization_id=organization_id,
-                provider_name=provider_name,
-                key_prefix=provider_key[:8] + "..." if len(provider_key) > 8 else "[SHORT]")
+                provider_name=provider_name)
         
         return provider_key
         
@@ -438,8 +444,7 @@ async def _provider_key_from_config(organization_id: str, provider_name: str) ->
             log.warning(
                 "provider_key_env_fallback",
                 provider=provider_name,
-                reason="unexpected_error",
-                key_prefix=env_fallback_key[:10]
+                reason="unexpected_error"
             )
             return env_fallback_key
         raise HTTPException(
