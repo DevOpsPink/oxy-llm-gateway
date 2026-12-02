@@ -7,10 +7,13 @@ request, so a secret that slipped past DLP or a call after a kill switch shows
 up here and nowhere else.
 
   POST /v1/chat/completions   answer with a fixed completion and usage
+  POST /v1beta/models/<m>:generateContent        answer as Gemini does (also :streamGenerateContent)
   GET  /mcp/tools             answer as an MCP server with one tool (proof_tool)
   POST /mcp/call              answer a tool call
   GET  /_stats                {"count": N}
   GET  /_requests             [{"t": unix_time, "body": {...}}, ...]
+  GET  /_gemini               every Gemini request: [{"t", "path", "key", "text"}, ...]; "key" is the
+                              x-goog-api-key header it came with
   GET  /_hits                 every other request: [{"t", "method", "path", "host"}, ...]
   POST /_reset                forget everything
 
@@ -26,6 +29,7 @@ really costs equals the money the gateway set aside for it. A small delay
 
 import json
 import os
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -36,8 +40,10 @@ DELAY_MS = int(os.getenv("DELAY_MS", "50"))
 
 _lock = threading.Lock()
 _requests = []
+_gemini = []
 _hits = []
-QUIET = ("/_stats", "/_requests", "/_hits", "/_reset", "/", "/health", "/v1/models")
+QUIET = ("/_stats", "/_requests", "/_gemini", "/_hits", "/_reset", "/", "/health", "/v1/models")
+GEMINI = re.compile(r"^/v1beta/models/[^/:?]+:(generateContent|streamGenerateContent)$")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -63,7 +69,8 @@ class Handler(BaseHTTPRequestHandler):
             return {"_raw": raw.decode("utf-8", "replace")}
 
     def _hit(self):
-        if self.path not in QUIET and not self.path.rstrip("/").endswith("/chat/completions"):
+        if (self.path not in QUIET and not self.path.rstrip("/").endswith("/chat/completions")
+                and not GEMINI.match(self.path.split("?")[0])):
             with _lock:
                 _hits.append({"t": time.time(), "method": self.command, "path": self.path,
                               "host": self.headers.get("Host", "")})
@@ -76,6 +83,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/_requests":
             with _lock:
                 return self._send(200, list(_requests))
+        if self.path == "/_gemini":
+            with _lock:
+                return self._send(200, list(_gemini))
         if self.path == "/_hits":
             with _lock:
                 return self._send(200, list(_hits))
@@ -92,8 +102,30 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/_reset":
             with _lock:
                 _requests.clear()
+                _gemini.clear()
                 _hits.clear()
             return self._send(200, {"count": 0})
+        route = GEMINI.match(self.path.split("?")[0])
+        if route:
+            contents = body.get("contents") or [{"parts": [{"text": ""}]}]
+            with _lock:
+                _gemini.append({"t": time.time(), "path": self.path, "key": self.headers.get("x-goog-api-key"),
+                                "text": contents[-1]["parts"][0].get("text", "")})
+            time.sleep(DELAY_MS / 1000)
+            answer = {
+                "candidates": [{"content": {"role": "model", "parts": [{"text": "ok"}]}, "finishReason": "STOP"}],
+                "usageMetadata": {"promptTokenCount": PROMPT_TOKENS, "candidatesTokenCount": COMPLETION_TOKENS,
+                                  "totalTokenCount": PROMPT_TOKENS + COMPLETION_TOKENS},
+            }
+            if route.group(1) == "generateContent":
+                return self._send(200, answer)
+            data = ("data: %s\r\n\r\n" % json.dumps(answer)).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if self.path == "/mcp/call":
             return self._send(200, {"result": "ok", "tool": body.get("tool")})
         if self.path.rstrip("/").endswith("/chat/completions"):

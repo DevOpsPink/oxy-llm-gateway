@@ -25,6 +25,8 @@ services:
   engine:
     environment:
       OPENAI_API_BASE: http://fake-provider:9000
+      # The same fake answers as Gemini's REST API, and records which key each request came with.
+      GEMINI_API_BASE: http://fake-provider:9000
       # Placeholder: the fake provider ignores credentials.
       OPENAI_API_KEY: proofs-placeholder-not-a-key
       # Let hundreds of concurrent requests reach the budget check instead of the
