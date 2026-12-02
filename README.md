@@ -17,7 +17,7 @@ The last two badges are not typed by hand: they are CI's proofs over the last 30
 
 A complete control plane for LLM traffic, split across:
 
-- **`packages/engine`** — FastAPI gateway exposing an OpenAI-compatible `/v1/chat/completions` endpoint with provider routing (OpenAI, Anthropic, Gemini, and any OpenAI-compatible endpoint through `OPENAI_API_BASE`), per-project budgets, response caching, DLP, kill switch, audit logs, and cost attribution. 546 offline unit tests.
+- **`packages/engine`** — FastAPI gateway exposing an OpenAI-compatible `/v1/chat/completions` endpoint with provider routing (OpenAI, Anthropic, Gemini, and any OpenAI-compatible endpoint through `OPENAI_API_BASE`), per-project budgets, response caching, DLP, kill switch, audit logs, and cost attribution. 587 offline unit tests.
 - **`packages/ui`** — Next.js dashboard for keys, agents, budgets, privacy modes, audit logs, billing, intelligence, and playground.
 - **`db/`** — Postgres golden schema plus a Supabase-compatibility shim so the same code runs on either a hosted Supabase project or a local self-hosted stack.
 - **`docker-compose.yml`** — the local stack: Postgres, PostgREST, GoTrue (auth), Mailpit (local mail for magic links), nginx (URL-shape adapter), Redis, the engine with six background workers, and the UI.
@@ -195,7 +195,7 @@ Oxy speaks the OpenAI API on both sides, so an inference gateway like the second
 | No key is stored in the clear | 14 tenants' keys checked against every name and value of 71 Redis keys: 0 found. One provider secret stored twice in the bundled vault: 2 different ciphertexts; one changed byte: refused |
 | Every request is audited | 889 requests sent with a valid key by the proofs above, 889 `request_logs` rows, refusals included, 5 of them refused by the burst limit (429). A key revoked in the dashboard kept all 4 of its rows; `request_logs.api_key_id` is `ON DELETE SET NULL` |
 
-`proofs/plant_violations.py` then plants, one at a time, the bug each proof exists for (a non-atomic reservation, the old spend ledger that reset every minute, DLP switched off, the email and JWT patterns made quadratic again, the kill state ignored, another tenant's ids accepted, a revoked key left in the cache, fail-open checks when Redis is down, the database functions and an open policy re-granted to the browser roles, the cache named by the raw key, audit writes dropped, a dashboard revoke that deletes the key and cascades its audit rows, a burst-limited request left without its row, a killed session's row that forgets who killed it and why, a local model that needs a provider key again, a local model's price ignored, every address counted as public for an MCP server, a tool call that trusts the stored URL, the vault's old AES-CBC with one all-zero IV), requires that proof to fail, and restores the code. CI runs both on every push and daily (job **Proofs, each shown its planted violation**) and keeps the JSON; the branch `status` keeps the last 30 days.
+`proofs/plant_violations.py` then plants, one at a time, the bug each proof exists for (a non-atomic reservation, the old spend ledger that reset every minute, DLP switched off, the email and JWT patterns made quadratic again, the kill state ignored, another tenant's ids accepted, a revoked key left in the cache, fail-open checks when Redis is down, the database functions and an open policy re-granted to the browser roles, the cache named by the raw key, audit writes dropped, a dashboard revoke that deletes the key and cascades its audit rows, a burst-limited request left without its row, a killed session's row that forgets who killed it and why, a local model that needs a provider key again, a local model's price ignored, the Gemini adapter's key a setting of the whole process again (two organizations' requests cross), every address counted as public for an MCP server, a tool call that trusts the stored URL, the vault's old AES-CBC with one all-zero IV), requires that proof to fail, and restores the code. CI runs both on every push and daily (job **Proofs, each shown its planted violation**) and keeps the JSON; the branch `status` keeps the last 30 days.
 
 ```bash
 docker compose -f docker-compose.yml -f proofs/docker-compose.proofs.yml up -d --build --wait
@@ -221,7 +221,7 @@ Every number in this table comes from one run: CI run [46924673464](https://gith
 - Frontend: Next.js 16 (App Router, Turbopack), TypeScript strict, supabase-js + `@supabase/ssr`, Radix UI primitives, Tailwind
 - Data: Postgres 16, PostgREST 12, GoTrue (Supabase Auth) v2
 - Infra: docker-compose, nginx (path adapter), Caddy for TLS
-- Tests: pytest (546 offline tests), Playwright + Vitest on the UI
+- Tests: pytest (587 offline tests), Playwright + Vitest on the UI
 
 ## Repository layout
 
@@ -246,7 +246,7 @@ oxy/
 ## Running the tests
 
 ```bash
-make test-core          # 546 offline unit tests, about ten seconds
+make test-core          # 587 offline unit tests, about ten seconds
 make test-integration   # requires a running engine + live external services
 ```
 
@@ -271,6 +271,7 @@ The dev stack ships local defaults in `docker-compose.yml`; `packages/engine/.en
 | `REDIS_URL` / `REDIS_PASSWORD` | Cache and atomic state |
 | `AUTHENTICATOR_PASSWORD` | PostgREST's database password. Unset, the database's first boot generates one (`db/03-authenticator-password.sh`) |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY` | Optional org-wide provider keys (or configure them per organization in the UI) |
+| `GEMINI_API_BASE` | Optional. Another server that speaks Gemini's API, as `OPENAI_API_BASE` does for OpenAI-compatible endpoints (default Google's) |
 | `ALLOWED_ORIGINS` | Browser origins allowed to call the engine (default `http://localhost:3000`) |
 | `NEXT_PUBLIC_SITE_URL` | Public URL of the UI, used for sign-in redirects and metadata |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | Optional. Without them the Stripe endpoints answer 503 and everything else works |

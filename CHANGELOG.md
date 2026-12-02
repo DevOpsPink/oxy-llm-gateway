@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.1.2] - 2026-12-02
+
+Gemini requests leave with their own organization's key. The adapter handed its key to Google's SDK through a setting of the whole process, so requests of two organizations in flight together could cross; it now sends each request's key in that request's header. Looking at it turned up two more faults on the same path, and the lookup of a provider's key got stricter.
+
+### Fixed
+
+- Concurrent Gemini requests of different organizations could leave with each other's key. The adapter called `genai.configure(api_key=...)`, a setting of the whole process, when the registry built it for a request, and the SDK read that setting later, when the call went out; any request built in between replaced it. Against a recording fake, 20 of 40 alternating requests of two organizations left with the other one's key. The adapter now speaks Gemini's REST API through the engine's shared HTTP client and puts the key in the `x-goog-api-key` header of the request it belongs to: no process-wide setting, no key in a URL or a log line, nothing kept between requests. `google-generativeai` is gone from the requirements (`tests/test_gemini_key_per_request.py`; a proof and a planted violation, below).
+- Every non-streaming Gemini request answered 500 after Google had answered it: the adapter computed the answer's cost with `PricingEngine.calculate_google_cost`, which does not exist (the function lives in `providers/pricing.py`), so the answer was dropped and the request still counted at Google.
+- A Gemini request with `temperature: 0` ran at 0.7 (`temperature or 0.7`). A temperature of 0 is kept now; only a missing one gets 0.7.
+- Gemini streams: the SDK's iterator blocked the event loop between chunks; the finish reason was always `stop` and the token usage was never sent, so a stream was counted at an estimate; an error became `[ERROR: ...]` text inside a 200 stream. The stream is read asynchronously, its last chunk carries the finish reason (`length`, `content_filter`) and the usage, and an error status is an error, as with the other providers.
+- The model name is a part of the URL path of a Gemini request and comes from the caller. It must be one path segment of letters, digits, dots, hyphens and underscores, else the request answers 400 and nothing is sent.
+
+### Changed
+
+- `get_provider_api_key` reads one thing as "this local provider has no key": the new `ProviderNotConfigured`, raised where the lookup finds neither an organization key nor `<NAME>_API_KEY`. Up to 1.1.1 it read any HTTP 400 that way. The 400 is raised in one place, so nothing changes today; a 400 a later change adds elsewhere in the lookup would have been taken for "no key" and a local model served without a key it needed.
+- No part of a provider key in a log line: the lookup wrote the first 8 characters of a key it had decrypted on every request, and the first 10 of the environment's key in five places. A Gemini error body is cut to 500 characters and the key is removed from it should the server echo it.
+- `GEMINI_API_BASE` (optional) names another server that speaks Gemini's API, as `OPENAI_API_BASE` does for OpenAI. The proofs point it at the recording fake.
+
+### Proofs
+
+- A new proof, **providerkeys**: two organizations, each with a Google key of its own in the vault, send 80 Gemini requests alternating, 40 at a time; the recording fake sees the `x-goog-api-key` of each, and none carries the other organization's. Planted violation `provider_key`: the adapter's key is a setting of the whole process again, read after other requests have run.
+- Twelve proofs and twenty-one planted violations. `local_key` plants the new exception's catch instead of the 400's.
+
 ## [1.1.1] - 2026-12-02
 
 Security fixes. Code scanning (CodeQL) pointed at four places; reading around them found two more of the same kind and a weak cipher in the vault shim. Each fix has a test that fails on 1.1.0, three have a proof with planted violations, and the security page now says what the code does.
