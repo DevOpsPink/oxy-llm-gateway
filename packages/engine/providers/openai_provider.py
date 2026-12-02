@@ -27,7 +27,7 @@ from urllib.parse import urljoin
 import httpx
 import structlog
 
-from security_utils import log_error_safe
+from security_utils import safe_text
 
 from .base import LLMProvider, ProviderHTTPError
 from .pricing import PricingEngine
@@ -227,7 +227,7 @@ class OpenAIProvider(LLMProvider):
         except httpx.HTTPStatusError as e:
             # Log OpenAI error details
             error_body = e.response.text
-            safe_body = log_error_safe(error_body)[:500]
+            safe_body = safe_text(error_body, 500)
             status_code = e.response.status_code
             self.log.error(
                 "openai_api_error",
@@ -302,6 +302,10 @@ class OpenAIProvider(LLMProvider):
                 },
                 timeout=300.0  # 5 minutes for streaming
             ) as response:
+                if response.is_error:
+                    # A streamed answer is read only on request, and the stream is closed by the
+                    # time the handler below runs: read the error's body while it is open.
+                    await response.aread()
                 response.raise_for_status()
                 
                 async for line in response.aiter_lines():
@@ -314,11 +318,10 @@ class OpenAIProvider(LLMProvider):
                             break
         
         except httpx.HTTPStatusError as e:
-            error_body = await e.response.aread() if hasattr(e.response, 'aread') else e.response.text
             self.log.error(
                 "openai_stream_error",
                 status_code=e.response.status_code,
-                error_body=log_error_safe(str(error_body))[:500],
+                error_body=safe_text(e.response.text, 500),
                 openai_request_id=e.response.headers.get("x-request-id")
             )
             raise
