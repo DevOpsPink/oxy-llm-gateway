@@ -91,25 +91,33 @@ class SecretString:
 
 WITHHELD = "[REDACTED ERROR MESSAGE - CONTAINS SECRETS]"
 
-# Anything containing one of these is withheld whole: a body that echoes a key, a header or a
-# credential is not worth the part of it that is harmless.
+# Anything containing one of these (in any case) is withheld whole: a body that echoes a key, a
+# header or a credential is not worth the part of it that is harmless.
 SECRET_MARKERS = (
-    "sk-proj-", "sk-", "Bearer ", "Authorization:",
-    "password=", "token=", "apikey=", "api_key=",
+    "sk-proj-", "sk-", "bearer ", "authorization:",
+    "password=", "token=", "apikey=", "api_key=", "api-key", "secret=",
 )
+# Google API keys start with this exact, case-sensitive prefix.
+GOOGLE_KEY_PREFIX = "AIza"
 
 
-def safe_text(text: Any, limit: int = 200) -> str:
+def safe_text(text: Any, limit: int = 200, scrub: tuple = ()) -> str:
     """
-    A piece of text fit for a log line or an error: withheld whole when it looks like it
-    carries a secret, else cut to `limit` characters.
+    A piece of text fit for a log line or an error: the values in `scrub` replaced, withheld
+    whole when it still looks like it carries a secret, else cut to `limit` characters.
 
-    This is what to call on an upstream response body. log_error_safe, which takes a logger,
-    an event name and an exception, is for exceptions (1.1.2 and before had three calls that
-    handed it a body alone and so raised a TypeError instead of logging).
+    This is what to call on an upstream response body, with the key the request was sent
+    with in `scrub`: a server may echo a key of any shape, and only the caller knows it.
+    log_error_safe, which takes a logger, an event name and an exception, is for exceptions
+    (1.1.2 and before had three calls that handed it a body alone and so raised a TypeError
+    instead of logging).
     """
     text = text if isinstance(text, str) else str(text)
-    if any(marker in text for marker in SECRET_MARKERS):
+    for secret in scrub:
+        if secret and isinstance(secret, str):
+            text = text.replace(secret, "[redacted]")
+    lowered = text.lower()
+    if GOOGLE_KEY_PREFIX in text or any(marker in lowered for marker in SECRET_MARKERS):
         return WITHHELD
     if len(text) > limit:
         return text[:limit] + "... (truncated)"
