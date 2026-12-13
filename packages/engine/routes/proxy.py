@@ -66,6 +66,8 @@ from core import (
 from core.control import ControlUnavailable, check_execution_allowed, is_session_terminated, get_org_status
 from dependencies import (
     build_api_key_dependency,
+    db_error_log_fields,
+    load_org_privacy_mode,
     get_user_and_key_from_api_key,
     get_supabase_headers,
     CacheData,
@@ -172,25 +174,7 @@ async def _load_org_plan_and_flags(org_id: str) -> Dict[str, Any]:
 
 async def _load_org_privacy_mode(org_id: str) -> str:
     """Fetch organization privacy_mode (defaults to metadata_only)."""
-    if getattr(resources, "http_client", None) is None:
-        return DEFAULT_MODE
-    try:
-        res = await resources.http_client.get(
-            f"{SUPABASE_URL}/rest/v1/organizations",
-            params={
-                "id": f"eq.{org_id}",
-                "select": "privacy_mode",
-                "limit": 1,
-            },
-            headers=get_supabase_headers(),
-        )
-        res.raise_for_status()
-        rows = res.json()
-        if rows:
-            return rows[0].get("privacy_mode") or DEFAULT_MODE
-    except Exception as e:
-        log_error_safe(log, "org_privacy_fetch_failed", e, organization_id=org_id)
-    return DEFAULT_MODE
+    return await load_org_privacy_mode(org_id)
 
 # Guardrails: resolve paused status with multiple fallbacks (http_client → supabase → default False)
 async def _resolve_org_paused(organization_id: str, key_data: CacheData) -> bool:
@@ -322,11 +306,11 @@ async def _provider_key_from_config(organization_id: str, provider_name: str) ->
         )
         
         if res.status_code != 200:
-            log.error("provider_key_fetch_error", 
-                     status=res.status_code, 
-                     body=res.text,
+            # The database's error, by status and code: its body carries the row's values.
+            log.error("provider_key_fetch_error",
                      organization_id=organization_id,
-                     provider_name=provider_name)
+                     provider_name=provider_name,
+                     **await db_error_log_fields(res, organization_id))
             if env_fallback_key:
                 log.warning(
                     "provider_key_env_fallback",
@@ -383,11 +367,11 @@ async def _provider_key_from_config(organization_id: str, provider_name: str) ->
         )
         
         if vault_res.status_code != 200:
+            # The vault's error, by status and code; its body only in debug_full (it can name what was decrypted).
             log.error("vault_decryption_failed",
-                     status=vault_res.status_code,
-                     body=vault_res.text[:200],  # Truncate for safety
                      organization_id=organization_id,
-                     provider_name=provider_name)
+                     provider_name=provider_name,
+                     **await db_error_log_fields(vault_res, organization_id))
             if env_fallback_key:
                 log.warning(
                     "provider_key_env_fallback",

@@ -22,7 +22,7 @@ from slowapi.util import get_remote_address
 
 # Import shared resources and dependencies
 from core import resources, log, SUPABASE_URL, RATE_LIMIT_MANAGEMENT_PER_MINUTE
-from dependencies import get_current_user_id, get_supabase_headers, require_org_admin
+from dependencies import db_error_log_fields, get_current_user_id, get_supabase_headers, require_org_admin
 from security_utils import log_error_safe
 
 # ============================================================================
@@ -311,10 +311,10 @@ async def onboard_user(
                 if profile_create.status_code in [200, 201]:
                     log.info("profile_created_fallback", user_id=user_id)
                 else:
-                    log.error("profile_creation_failed", 
-                             user_id=user_id, 
-                             status_code=profile_create.status_code,
-                             response=profile_create.text[:200])
+                    # By status and code: the body carries the row, the sign-up's email among its values.
+                    log.error("profile_creation_failed",
+                             user_id=user_id,
+                             **await db_error_log_fields(profile_create))
                     # CRITICAL: Profile must exist for onboarding to succeed
                     raise HTTPException(
                         status_code=500, 
@@ -449,15 +449,16 @@ async def onboard_user(
             user_id=user_id,
             status_code=res.status_code,
             has_content=bool(res.content),
-            content_preview=res.text[:200] if res.text else "EMPTY"
+            # Its length, not its start: the answer carries the new organization's ids and its API key.
+            content_length=len(res.content)
         )
         
         # Check response status
         if res.status_code == 404:
-            log.error("onboard_rpc_not_found", 
-                     user_id=user_id, 
+            log.error("onboard_rpc_not_found",
+                     user_id=user_id,
                      message="fn_onboard_user RPC function not found in Supabase",
-                     response_body=res.text)
+                     **await db_error_log_fields(res))
             raise HTTPException(
                 status_code=500, 
                 detail="Database function not found. Please ensure fn_onboard_user(jsonb) exists in Supabase with GRANT EXECUTE to authenticated, anon, service_role, postgres. Run: NOTIFY pgrst, 'reload schema';"
@@ -467,10 +468,10 @@ async def onboard_user(
             try:
                 error_data = res.json()
                 error_message = error_data.get("message", error_data.get("error", "Unknown database error"))
-                log.error("onboard_supabase_error", 
-                         user_id=user_id, 
-                         status=res.status_code, 
-                         error=error_message)
+                # By status and code: the message can echo a value the database refused.
+                log.error("onboard_supabase_error",
+                         user_id=user_id,
+                         **await db_error_log_fields(res))
                 raise HTTPException(
                     status_code=500,
                     detail=f"Database error: {error_message}"
@@ -664,8 +665,7 @@ async def update_profile(
             log.warning(
                 "auth_metadata_update_failed",
                 user_id=user_id,
-                status=auth_res.status_code,
-                body=auth_res.text[:200] if auth_res.text else "empty"
+                **await db_error_log_fields(auth_res)
             )
             # Non-fatal: profiles table is source of truth
             
