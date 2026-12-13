@@ -27,6 +27,8 @@ import httpx
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 import structlog
 
+from security_utils import database_error_summary
+
 # Logging
 log = structlog.get_logger()
 
@@ -90,9 +92,9 @@ async def get_failed_payments_by_age(age_days: int) -> List[Dict]:
             if response.status_code == 200:
                 return response.json()
             else:
-                log.error("failed_to_query_subscriptions", 
-                         status=response.status_code, 
-                         error=response.text)
+                # By status and code: the body carries the subscriptions' rows.
+                log.error("failed_to_query_subscriptions",
+                         **database_error_summary(response))
                 return []
         except Exception as e:
             log.error("database_query_failed", error=str(e), exc_info=True)
