@@ -21,7 +21,54 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
 # Import shared resources
 from core import resources, log, SUPABASE_URL, SUPABASE_KEY, KEY_PREFIX_LENGTH, KEY_CACHE_TTL
-from security_utils import SecretString, log_error_safe
+from core.privacy_logging import DEFAULT_MODE
+from security_utils import (
+    SecretString, database_error_summary, debug_full_logs_allowed, log_error_safe, provider_error_log_fields,
+)
+
+# ============================================================================
+# THE DATABASE'S ERRORS IN THE LOG
+# ============================================================================
+
+async def load_org_privacy_mode(org_id: str) -> str:
+    """Fetch organization privacy_mode (defaults to metadata_only)."""
+    if getattr(resources, "http_client", None) is None:
+        return DEFAULT_MODE
+    try:
+        res = await resources.http_client.get(
+            f"{SUPABASE_URL}/rest/v1/organizations",
+            params={
+                "id": f"eq.{org_id}",
+                "select": "privacy_mode",
+                "limit": 1,
+            },
+            headers=get_supabase_headers(),
+        )
+        res.raise_for_status()
+        rows = res.json()
+        if rows:
+            return rows[0].get("privacy_mode") or DEFAULT_MODE
+    except Exception as e:
+        log_error_safe(log, "org_privacy_fetch_failed", e, organization_id=org_id)
+    return DEFAULT_MODE
+
+
+async def db_error_log_fields(response, organization_id: str | None = None) -> dict:
+    """
+    Keyword arguments for the log line of a failed call to the database: the status, the error's code
+    and the request id, always; `error_body` too, only for an organization in privacy mode debug_full
+    while the operator's OXY_DEBUG_FULL_LOGS is on. PostgREST's error body carries the values of the
+    row that failed ("Key (email)=(someone@example.com) already exists."), which are the
+    organization's data, so it is logged on the same terms as a provider's. The operator's switch is
+    read first: with it off no organization's mode is looked up. A call that is not for an
+    organization (a sign-up) passes none, and its body is not logged.
+    """
+    fields = database_error_summary(response)
+    if organization_id and debug_full_logs_allowed():
+        mode = await load_org_privacy_mode(organization_id)
+        fields.update(provider_error_log_fields(lambda: response.text, privacy_mode=mode))
+    return fields
+
 
 # ============================================================================
 # AUTHENTICATION SCHEME
