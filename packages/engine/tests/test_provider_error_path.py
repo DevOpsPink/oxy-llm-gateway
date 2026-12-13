@@ -143,7 +143,10 @@ async def test_an_openai_compatible_server_that_echoes_a_key_of_any_shape_is_not
 
 
 @pytest.mark.asyncio
-async def test_an_openai_error_in_a_stream_is_logged_and_raised_as_the_status():
+@pytest.mark.parametrize("mode, body_logged", [("metadata_only", False), ("debug_full", True)])
+async def test_an_openai_error_in_a_stream_is_logged_and_raised_as_the_status(monkeypatch, mode, body_logged):
+    monkeypatch.setenv("OXY_DEBUG_FULL_LOGS", "true")
+
     async def body():
         yield json.dumps({"error": {"message": "slow down"}}).encode()
 
@@ -154,11 +157,15 @@ async def test_an_openai_error_in_a_stream_is_logged_and_raised_as_the_status():
     with structlog.testing.capture_logs() as logs:
         async with _client(handler) as client:
             provider = OpenAIProvider(api_key=_openai_key(), http_client=client)
+            provider.privacy_mode = mode
             with pytest.raises(httpx.HTTPStatusError) as exc:
                 [c async for c in provider.stream(model=MODEL, messages=[{"role": "user", "content": "hi"}])]
     assert exc.value.response.status_code == 429
     (event,) = [l for l in logs if l["event"] == "openai_stream_error"]
-    assert event["status_code"] == 429 and "slow down" in event["error_body"]
+    assert event["status_code"] == 429
+    # The body is the provider's free text: logged in debug_full (with the operator's switch), else not at all
+    # (tests/test_provider_error_bodies_privacy.py).
+    assert ("slow down" in event.get("error_body", "")) is body_logged
 
 
 # ----------------------------------------------------------------------------- the request path

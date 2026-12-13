@@ -7,6 +7,8 @@ Features:
 - SecretString: Protected string wrapper that prevents accidental logging
 - log_error_safe: Safe error logging without secret leakage
 - safe_text: A response body or message fit for a log line
+- provider_error_log_fields: what a log line may say of a provider's error body (nothing,
+  unless the organization's privacy mode is debug_full and the operator allowed it)
 - Encryption utilities for Redis cache
 
 Author: Oxy contributors
@@ -14,8 +16,9 @@ Author: Oxy contributors
 
 import hashlib
 import base64
+import os
 import structlog
-from typing import Any
+from typing import Any, Callable, Optional
 from cryptography.fernet import Fernet
 
 log = structlog.get_logger()
@@ -122,6 +125,49 @@ def safe_text(text: Any, limit: int = 200, scrub: tuple = ()) -> str:
     if len(text) > limit:
         return text[:limit] + "... (truncated)"
     return text
+
+
+def debug_full_logs_allowed() -> bool:
+    """The operator's switch for text in logs: OXY_DEBUG_FULL_LOGS set to 1, true or yes. Off unless set."""
+    return os.getenv("OXY_DEBUG_FULL_LOGS", "false").lower() in ("1", "true", "yes")
+
+
+def provider_text_for_log(
+    text: Any,
+    *,
+    privacy_mode: Optional[str],
+    api_key: Optional[str] = None,
+    limit: int = 500,
+) -> Optional[str]:
+    """
+    A provider's own words (an error body, a line of its stream) fit for a log line, or None.
+
+    A provider's answer is free text and may echo part of the request, so it is text of the
+    organization's, and it is logged only where text may be: privacy mode debug_full, with the
+    operator's OXY_DEBUG_FULL_LOGS switch on, the same two conditions under which request_logs keeps
+    prompt text. In zero_prompt_logging, metadata_only, an unknown or an unset mode the answer is
+    None: the log line says the status and a redacted message and not the body.
+
+    `text` may be a function that returns it, called only when the text may be logged (a streamed
+    answer is read only on request). The key the request was sent with is removed from it.
+    """
+    if privacy_mode != "debug_full" or not debug_full_logs_allowed():
+        return None
+    if callable(text):
+        text = text()
+    return safe_text(text, limit, scrub=(api_key,))
+
+
+def provider_error_log_fields(
+    body: Any,
+    *,
+    privacy_mode: Optional[str],
+    api_key: Optional[str] = None,
+    limit: int = 500,
+) -> dict:
+    """Keyword arguments for the log line of a provider's error status: `error_body` when it may be logged, else none."""
+    text = provider_text_for_log(body, privacy_mode=privacy_mode, api_key=api_key, limit=limit)
+    return {} if text is None else {"error_body": text}
 
 
 def log_error_safe(

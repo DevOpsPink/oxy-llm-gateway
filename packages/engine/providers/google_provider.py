@@ -46,6 +46,7 @@ from decimal import Decimal
 import httpx
 
 from .base import LLMProvider, ProviderHTTPError
+from security_utils import log_error_safe
 from .pricing import PricingEngine, calculate_google_cost
 
 log = structlog.get_logger()
@@ -498,11 +499,12 @@ class GoogleProvider(LLMProvider):
         except httpx.HTTPStatusError as e:
             status_code = e.response.status_code
             safe_body = self._safe_body(e.response.text)
-            self.log.error(
-                "google_api_error",
+            # The status and a redacted message; the body only in privacy mode debug_full.
+            log_error_safe(
+                self.log, "google_api_error", e,
                 model=model,
                 status_code=status_code,
-                error_body=safe_body
+                **self.error_log_fields(safe_body)
             )
             raise ProviderHTTPError(
                 status_code=status_code,
@@ -631,7 +633,8 @@ class GoogleProvider(LLMProvider):
                         "google_stream_error",
                         model=model,
                         status_code=response.status_code,
-                        error_body=safe_body
+                        error_message="Google returned HTTP %d" % response.status_code,
+                        **self.error_log_fields(safe_body)
                     )
                     raise ProviderHTTPError(
                         status_code=response.status_code,

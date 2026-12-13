@@ -35,6 +35,7 @@ import httpx
 import structlog
 
 from .base import LLMProvider
+from security_utils import log_error_safe, safe_text
 from .pricing import PricingEngine
 
 log = structlog.get_logger()
@@ -129,6 +130,13 @@ async def generate_mock_anthropic_stream(model: str, messages: list) -> AsyncGen
     }
     yield f"data: {json.dumps(final_chunk)}\n\n"
     yield "data: [DONE]\n\n"
+
+
+# The error types Anthropic documents; an error event of any other type is logged as "other".
+ANTHROPIC_ERROR_TYPES = frozenset({
+    "invalid_request_error", "authentication_error", "permission_error", "not_found_error",
+    "request_too_large", "rate_limit_error", "api_error", "overloaded_error",
+})
 
 
 class AnthropicProvider(LLMProvider):
@@ -432,12 +440,12 @@ class AnthropicProvider(LLMProvider):
             return self._convert_response_anthropic_to_openai(anthropic_result, model)
         
         except httpx.HTTPStatusError as e:
-            # Log Anthropic error details
-            error_body = e.response.text
-            self.log.error(
-                "anthropic_api_error",
+            # The status and a redacted message. The body is the provider's free text and may echo
+            # the request: it is logged only in privacy mode debug_full (see error_log_fields).
+            log_error_safe(
+                self.log, "anthropic_api_error", e,
                 status_code=e.response.status_code,
-                error_body=error_body[:500]  # Truncate for logging
+                **self.error_log_fields(lambda: e.response.text)
             )
             raise
         
@@ -525,6 +533,10 @@ class AnthropicProvider(LLMProvider):
                 },
                 timeout=300.0  # 5 minutes for streaming
             ) as response:
+                if response.is_error:
+                    # A streamed answer is read only on request, and the stream is closed by the
+                    # time the handler below runs: read the error's body while it is open.
+                    await response.aread()
                 response.raise_for_status()
                 
                 # Track token usage (reported at end of stream)
@@ -620,21 +632,34 @@ class AnthropicProvider(LLMProvider):
                                 yield "data: [DONE]\n\n"
                             
                             elif event_type == "error":
-                                # Anthropic error during streaming
-                                error_msg = data.get("error", {}).get("message", "Unknown error")
-                                self.log.error("anthropic_stream_error", error=error_msg)
-                                raise Exception(f"Anthropic stream error: {error_msg}")
+                                # Anthropic error during streaming. Its message is the provider's
+                                # free text: not in the exception either, which the request path logs.
+                                error = data.get("error")
+                                error = error if isinstance(error, dict) else {}
+                                error_type = error.get("type")
+                                self.log.error(
+                                    "anthropic_stream_error",
+                                    # Anthropic's own list of error types: a name, never an echo.
+                                    error_type=error_type if error_type in ANTHROPIC_ERROR_TYPES else "other",
+                                    **self.error_log_fields(error.get("message", "Unknown error"))
+                                )
+                                raise Exception("Anthropic stream error")
                         
                         except json.JSONDecodeError:
-                            self.log.warning("anthropic_stream_invalid_json", line=line)
+                            # The line is the provider's text: its length, and the line only in debug_full.
+                            unreadable = self.log_text(line, 200)
+                            self.log.warning(
+                                "anthropic_stream_invalid_json",
+                                line_length=len(line),
+                                **({} if unreadable is None else {"line": unreadable})
+                            )
                             continue
         
         except httpx.HTTPStatusError as e:
-            error_body = await e.response.aread() if hasattr(e.response, 'aread') else e.response.text
-            self.log.error(
-                "anthropic_stream_error",
+            log_error_safe(
+                self.log, "anthropic_stream_error", e,
                 status_code=e.response.status_code,
-                error_body=str(error_body)[:500]
+                **self.error_log_fields(lambda: e.response.text)
             )
             raise
         

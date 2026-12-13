@@ -7,6 +7,9 @@ Oxy supports configurable logging modes to control what is stored. Defaults are 
 - **metadata_only**: Extended metadata; still no prompt/response text.
 - **debug_full**: May log prompts/responses for troubleshooting. Requires `OXY_DEBUG_FULL_LOGS` enabled and explicit privacy_mode=debug_full; use only in non-sensitive contexts.
 
+## Provider errors in the engine's log
+When a provider answers a request with an error, the engine's log line carries the HTTP status and a redacted message. The body of the answer is the provider's own free text and can echo part of the request, so it is logged only in `debug_full` with `OXY_DEBUG_FULL_LOGS` enabled, and then without the provider's key. In `zero_prompt_logging` and `metadata_only` the body is not logged. This holds for the Anthropic, OpenAI and Google adapters and for the request path that catches their errors; `tests/test_provider_error_bodies_privacy.py` plants a canary in the body of each and fails if it reaches a log line.
+
 ## What this does NOT guarantee (best-effort, not an SLA)
 - No universal “never logs anything” guarantee; behavior depends on the selected mode and your deployment; best-effort only.
 - Retention is policy-driven; no fixed retention term or SLA is promised (best-effort).
@@ -21,6 +24,7 @@ Oxy supports configurable logging modes to control what is stored. Defaults are 
 - Set `privacy_mode` to `zero_prompt_logging` and send a prompt via `/v1/chat/completions`; check `request_logs`/exports to confirm prompt/response snapshots are null.
 - Switch to `metadata_only` and verify only metadata is present in logs/exports.
 - In `debug_full` (non-prod), confirm snapshots appear only when the env flag is enabled.
+- Send a request the provider refuses (a revoked provider key, a malformed message) and read the engine's log: it names the status and no `error_body`; with `debug_full` and `OXY_DEBUG_FULL_LOGS` enabled the `error_body` appears.
 
 ## Cookies and the banner
 - Only essential cookies (auth/security) are used by default.

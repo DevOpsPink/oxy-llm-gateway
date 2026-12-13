@@ -27,7 +27,7 @@ from urllib.parse import urljoin
 import httpx
 import structlog
 
-from security_utils import safe_text
+from security_utils import log_error_safe, safe_text
 
 from .base import LLMProvider, ProviderHTTPError
 from .pricing import PricingEngine
@@ -229,11 +229,12 @@ class OpenAIProvider(LLMProvider):
             error_body = e.response.text
             safe_body = safe_text(error_body, 500, scrub=(self.api_key,))
             status_code = e.response.status_code
-            self.log.error(
-                "openai_api_error",
+            # The status and a redacted message; the body only in privacy mode debug_full.
+            log_error_safe(
+                self.log, "openai_api_error", e,
                 status_code=status_code,
-                error_body=safe_body,
-                openai_request_id=e.response.headers.get("x-request-id")
+                openai_request_id=e.response.headers.get("x-request-id"),
+                **self.error_log_fields(safe_body)
             )
             raise ProviderHTTPError(
                 status_code=status_code,
@@ -318,11 +319,11 @@ class OpenAIProvider(LLMProvider):
                             break
         
         except httpx.HTTPStatusError as e:
-            self.log.error(
-                "openai_stream_error",
+            log_error_safe(
+                self.log, "openai_stream_error", e,
                 status_code=e.response.status_code,
-                error_body=safe_text(e.response.text, 500, scrub=(self.api_key,)),
-                openai_request_id=e.response.headers.get("x-request-id")
+                openai_request_id=e.response.headers.get("x-request-id"),
+                **self.error_log_fields(lambda: e.response.text)
             )
             raise
         

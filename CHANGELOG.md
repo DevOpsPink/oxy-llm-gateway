@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.1.5] - 2026-12-13
+
+A provider's error answer stays out of the log unless the organization asked for `debug_full`. The body of an error is the provider's own free text and can echo part of the request; up to 1.1.4 the Anthropic adapter wrote the first 500 characters of it to the log in every privacy mode, unredacted.
+
+### Security
+
+- The Anthropic adapter logged `error_body`, the first 500 characters of the answer to a refused request, for every error status in every privacy mode, with nothing removed from it; for an error event inside a stream it logged the provider's message, and for a line of a stream it could not parse the line itself. Two more places wrote the same text: the request path logged the body again for any adapter whose `httpx.HTTPStatusError` it caught (so fixing the adapter alone changes nothing), and the OpenAI and Google adapters logged a 500-character body of theirs: OpenAI's with the key removed and a body that looks like it carries a secret withheld, Google's with the key removed, both otherwise as it came. `docs/security/privacy-modes.md` promises no prompt or response text in `zero_prompt_logging` and `metadata_only`.
+- A log line about a provider's error now says the HTTP status and a redacted message (`log_error_safe`) and no body. The body is logged only when the organization's privacy mode is `debug_full` and the operator set `OXY_DEBUG_FULL_LOGS`, the two conditions under which `request_logs` keeps prompt text, and then with the provider's key removed. `zero_prompt_logging`, `metadata_only`, a mode nobody defined and a provider built without a mode all log no body. The registry hands the organization's mode to the adapter it builds (`get_provider_for_model(..., privacy_mode=...)`). An operator who read provider errors in the default mode's log now reads the status there and turns on `debug_full` with the switch to read the rest.
+- Measured: `tests/test_provider_error_bodies_privacy.py` (65 tests) plants a canary in the body of each provider's error, in the error event and in an unparseable line of an Anthropic stream, and fails when the canary reaches any log line or the message of the exception that carries the error on; 57 of the 65 fail on 1.1.4. It checks the request path of all three providers in both private modes, and that `debug_full` with the switch still logs the body, without the key, and without the switch does not. With the adapters fixed and the request path as it was, 7 fail. A last test fails on any adapter or handler that writes `error_body=` by hand again.
+
+### Fixed
+
+- An error status in an Anthropic stream raised `httpx.StreamClosed` instead of the HTTP status, and the status was never logged: the adapter read the error's body after the stream had closed, the fault OpenAI's adapter had until 1.1.3. The body is read while the stream is open.
+- The exception raised for an Anthropic stream's `error` event no longer carries Anthropic's message: the request path logs an exception's message, and it was the provider's text.
+
+### Changed
+
+- uvicorn 0.55.0 (#60), the half of Dependabot's #58 that installs. httpx stays on 0.28.1: the newest supabase release requires `httpx<0.29`, so pip cannot install 0.29 beside it; Dependabot leaves httpx's minor updates alone and the README's Dependencies section lists it with the other held-back versions.
+- 688 offline engine tests, 622 before (66 more, 65 of them the file above and one parametrization of an OpenAI stream test that now checks both modes).
+
 ## [1.1.4] - 2026-12-02
 
 A request the provider could not serve is audited, and the budget reserved for it comes back.
