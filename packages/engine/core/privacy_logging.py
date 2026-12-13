@@ -9,11 +9,13 @@ Modes:
 
 from __future__ import annotations
 
-import os
 from typing import Any, Dict, Optional
 
+from security_utils import debug_full_logs_allowed
+
+
 def _debug_full_allowed_env() -> bool:
-    return os.getenv("OXY_DEBUG_FULL_LOGS", "false").lower() in ("1", "true", "yes")
+    return debug_full_logs_allowed()
 
 DEBUG_FULL_ALLOWED = _debug_full_allowed_env()
 
