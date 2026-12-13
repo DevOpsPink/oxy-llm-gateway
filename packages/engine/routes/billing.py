@@ -41,7 +41,7 @@ from core import (
     resources,  # ResourceManager instance - access via resources.redis, resources.supabase
 )
 from dependencies import get_current_user_id
-from security_utils import log_error_safe
+from security_utils import email_for_log, log_error_safe, mail_error_log_fields
 from billing_gate import billing_enabled, require_billing
 
 # ============================================================================
@@ -722,21 +722,20 @@ async def send_payment_failure_email(user_email: str, invoice_url: str, amount_d
         )
         
         if response.status_code == 202:
-            log.info("dunning_email_sent", 
-                    email=user_email, 
+            log.info("dunning_email_sent",
+                    email=email_for_log(user_email),
                     amount=amount_display,
                     message="Payment failure email sent successfully via SendGrid")
             return True
         else:
-            log.error("sendgrid_api_error", 
-                     status_code=response.status_code,
-                     response=response.text,
-                     email=user_email)
+            log.error("sendgrid_api_error",
+                     email=email_for_log(user_email),
+                     **mail_error_log_fields(response))
             return False
             
     except Exception as e:
-        log.error("dunning_email_failed", 
-                 email=user_email, 
+        log.error("dunning_email_failed",
+                 email=email_for_log(user_email),
                  error=str(e),
                  exc_info=True,
                  message="Failed to send payment failure email")

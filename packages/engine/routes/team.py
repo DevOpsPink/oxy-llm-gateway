@@ -23,7 +23,7 @@ from slowapi.util import get_remote_address
 # Import shared resources and dependencies
 from core import resources, log, SUPABASE_URL, RATE_LIMIT_MANAGEMENT_PER_MINUTE, SITE_URL
 from dependencies import db_error_log_fields, get_current_user_id, get_supabase_headers
-from security_utils import log_error_safe
+from security_utils import email_for_log, log_error_safe, mail_error_log_fields
 
 # Import email configuration
 import os
@@ -295,14 +295,14 @@ async def send_team_invite_email(
             
             if response.status_code == 200:
                 result = response.json()
-                log.info("team_invite_email_sent", 
-                        recipient=recipient_email, 
+                log.info("team_invite_email_sent",
+                        recipient=email_for_log(recipient_email), 
                         organization=organization_name,
                         resend_email_id=result.get("id"))
             else:
-                log.error("team_invite_email_failed", 
-                         status_code=response.status_code,
-                         error=response.text[:500])
+                log.error("team_invite_email_failed",
+                         recipient=email_for_log(recipient_email),
+                         **mail_error_log_fields(response))
     except Exception as e:
         log.error("team_invite_email_exception", error=str(e), exc_info=True)
 
@@ -427,7 +427,7 @@ async def invite_team_member(
         
         log.info("team_invite_created", 
                 organization_id=req.organization_id,
-                invited_email=req.email,
+                invited_email=email_for_log(req.email),
                 invited_by=user_id,
                 role=req.role)
         
