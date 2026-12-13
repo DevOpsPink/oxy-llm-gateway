@@ -59,7 +59,7 @@ from core.response_cache import (
 )
 
 # Import security utilities
-from security_utils import SecretString, log_error_safe, CacheEncryption
+from security_utils import SecretString, log_error_safe, CacheEncryption, database_error_detail
 from redis_scripts import parse_rate_limit_result, LUA_RATE_LIMIT_CHECK
 # MULTI-PROVIDER ARCHITECTURE: Import provider registry and adapters
 from providers import provider_registry, OpenAIProvider, AnthropicProvider, PricingEngine
@@ -1659,10 +1659,11 @@ async def management_status(request: Request, user_id: str = Depends(get_current
             **(await db_error_log_fields(e.response, org_id) if e.response else {"status_code": "unknown"})
         )
         
-        # Expose detailed error to help debug
+        # The caller is told what failed and how to find it in the log, not what the database said:
+        # its message carries the values of the row.
         raise HTTPException(
             status_code=e.response.status_code if e.response else 500,
-            detail=f"Database query failed: {error_body[:500]}"  # Limit error message length
+            detail=database_error_detail(e.response, "Database query failed") if e.response else "Database query failed"
         )
     except Exception as e:
         # 🔎 DEBUGGER: Unexpected error
