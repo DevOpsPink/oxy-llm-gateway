@@ -15,6 +15,8 @@ from decimal import Decimal
 import httpx
 import structlog
 
+from security_utils import provider_error_log_fields, provider_text_for_log
+
 log = structlog.get_logger()
 
 
@@ -69,6 +71,22 @@ class LLMProvider(ABC):
         self.http_client = http_client
         self.provider_name = provider_name
         self.log = log.bind(provider=provider_name)
+        # The privacy mode of the organization the request is for, set by the registry. Unset is
+        # as private as zero_prompt_logging: a provider's error body is not logged (see error_log_fields).
+        self.privacy_mode: Optional[str] = None
+
+    def error_log_fields(self, body: Any, limit: int = 500) -> dict:
+        """
+        Keyword arguments for the log line of this provider's error status: `error_body`, with the
+        key removed, only in privacy mode debug_full with OXY_DEBUG_FULL_LOGS on; else nothing, so
+        the line says the status and a redacted message and not the body, which may echo the request.
+        `body` may be a function that reads it. Never write `error_body=` by hand.
+        """
+        return provider_error_log_fields(body, privacy_mode=self.privacy_mode, api_key=self.api_key, limit=limit)
+
+    def log_text(self, text: Any, limit: int = 500) -> Optional[str]:
+        """Text the provider sent, fit for a log line, or None when this request's privacy mode does not allow it."""
+        return provider_text_for_log(text, privacy_mode=self.privacy_mode, api_key=self.api_key, limit=limit)
     
     @abstractmethod
     async def complete(
@@ -289,7 +307,8 @@ class ProviderRegistry:
         self,
         model: str,
         api_key: str,
-        http_client: httpx.AsyncClient
+        http_client: httpx.AsyncClient,
+        privacy_mode: Optional[str] = None
     ) -> LLMProvider:
         """
         Get provider instance for a given model.
@@ -298,6 +317,8 @@ class ProviderRegistry:
             model: Model name (e.g., "gpt-4", "claude-3-opus")
             api_key: Provider API key
             http_client: HTTP client for API calls
+            privacy_mode: The privacy mode of the organization the request is for; it decides
+                          whether the provider may log the body of an error (only debug_full)
         
         Returns:
             Provider instance (OpenAIProvider, AnthropicProvider, etc.)
@@ -322,11 +343,13 @@ class ProviderRegistry:
         # name made every organization's request leave with the first one's key.
         # Constructors only set attributes (the HTTP client is shared), so there
         # is nothing worth caching, and no secret outlives the request in a cache.
-        return self._provider_classes[provider_name](
+        provider = self._provider_classes[provider_name](
             api_key=api_key,
             http_client=http_client,
             provider_name=provider_name
         )
+        provider.privacy_mode = privacy_mode
+        return provider
     
     def get_provider_name_for_model(self, model: str) -> str:
         """
