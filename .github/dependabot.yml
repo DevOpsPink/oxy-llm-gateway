@@ -50,6 +50,14 @@ updates:
       # reviewed with the majors.
       - dependency-name: "redis"
         update-types: ["version-update:semver-minor"]
+      # httpx 0.29 cannot be installed with supabase: the newest supabase release
+      # (2.34.1) and every package it is made of require httpx<0.29, so pip stops
+      # with "ResolutionImpossible" and each job that installs the engine fails
+      # (Dependabot's #58, 2026-12-06). Held on 0.28 until supabase lifts the
+      # bound; reviewed with the majors, and sooner if a supabase release says
+      # httpx<0.30.
+      - dependency-name: "httpx"
+        update-types: ["version-update:semver-minor"]
     commit-message:
       prefix: deps
 
