@@ -72,7 +72,7 @@ from dependencies import (
     auth_scheme,
     hash_key,
 )
-from security_utils import log_error_safe, safe_text
+from security_utils import log_error_safe, provider_error_log_fields
 from providers import provider_registry, ProviderHTTPError, PricingEngine
 from core.costs import calculate_cost, record_request
 from core.privacy_logging import DEFAULT_MODE
@@ -1939,7 +1939,8 @@ async def chat_completions_proxy(
         provider_instance = provider_registry.get_provider_for_model(
             model=model,
             api_key=provider_api_key,
-            http_client=resources.http_client
+            http_client=resources.http_client,
+            privacy_mode=privacy_mode
         )
         if stream:
             # =================================================================
@@ -2263,12 +2264,14 @@ async def chat_completions_proxy(
         )
     except ProviderHTTPError as e:
         status_code = e.status_code or 502
+        # The status and the adapter's short message; the body only in privacy mode debug_full.
         log.error(
             "provider_http_error_structured",
             user_id=user_id,
             provider=e.provider,
             status_code=status_code,
-            error_body=e.safe_body
+            error_message=e.message,
+            **provider_error_log_fields(e.safe_body or "", privacy_mode=privacy_mode, api_key=provider_api_key)
         )
         await record_failed_request(
             key_data=key_data, model=model, provider=provider_name, subscription_id=subscription_id,
@@ -2287,13 +2290,16 @@ async def chat_completions_proxy(
         )
     except httpx.HTTPStatusError as e:
         status_code = e.response.status_code if e.response else 502
-        safe_body = safe_text(e.response.text, 500, scrub=(provider_api_key,)) if e.response else "no_response_body"
-        log.error(
-            "provider_http_error",
+        # The status and a redacted message; the body only in privacy mode debug_full.
+        log_error_safe(
+            log, "provider_http_error", e,
             user_id=user_id,
             status_code=status_code,
-            error_body=safe_body,
-            provider=provider_name
+            provider=provider_name,
+            **provider_error_log_fields(
+                (lambda: e.response.text) if e.response else "no_response_body",
+                privacy_mode=privacy_mode, api_key=provider_api_key
+            )
         )
         await record_failed_request(
             key_data=key_data, model=model, provider=provider_name, subscription_id=subscription_id,
