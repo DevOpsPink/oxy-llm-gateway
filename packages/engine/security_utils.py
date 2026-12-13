@@ -9,6 +9,8 @@ Features:
 - safe_text: A response body or message fit for a log line
 - provider_error_log_fields: what a log line may say of a provider's error body (nothing,
   unless the organization's privacy mode is debug_full and the operator allowed it)
+- database_error_summary: the status, the error's code and the request id of a failed
+  database call, as short checked tokens: what a log line says instead of the body
 - Encryption utilities for Redis cache
 
 Author: Oxy contributors
@@ -17,6 +19,7 @@ Author: Oxy contributors
 import hashlib
 import base64
 import os
+import re
 import structlog
 from typing import Any, Callable, Optional
 from cryptography.fernet import Fernet
@@ -168,6 +171,36 @@ def provider_error_log_fields(
     """Keyword arguments for the log line of a provider's error status: `error_body` when it may be logged, else none."""
     text = provider_text_for_log(body, privacy_mode=privacy_mode, api_key=api_key, limit=limit)
     return {} if text is None else {"error_body": text}
+
+
+# A Postgres or PostgREST error code ("23505", "42501", "PGRST116") and a request id are short
+# tokens; anything else the database answers in their place is text, and text is not logged.
+_ERROR_CODE = re.compile(r"^[A-Za-z0-9_]{1,16}$")
+_REQUEST_ID = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
+
+
+def database_error_summary(response: Any) -> dict:
+    """
+    What a log line about a failed call to the database (PostgREST) may say of the answer, always:
+    `status_code`, the error's `postgrest_code` and the `request_id` of the call, the last two only
+    when they are what they should be, short tokens. The body is not here: PostgREST puts the values
+    of the row in it ("Key (email)=(someone@example.com) already exists."), so it goes through
+    provider_error_log_fields like a provider's answer, and only in debug_full.
+    """
+    fields: dict = {"status_code": getattr(response, "status_code", None)}
+    try:
+        code = response.json().get("code")
+    except Exception:
+        code = None
+    if isinstance(code, str) and _ERROR_CODE.match(code):
+        fields["postgrest_code"] = code
+    try:
+        request_id = response.headers.get("x-request-id") or response.headers.get("request-id")
+    except Exception:
+        request_id = None
+    if isinstance(request_id, str) and _REQUEST_ID.match(request_id):
+        fields["request_id"] = request_id
+    return fields
 
 
 def log_error_safe(

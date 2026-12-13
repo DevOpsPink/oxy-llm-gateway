@@ -80,6 +80,7 @@ from middleware import (
 # REFACTORING PHASE 1: Import modular dependencies and routers
 # These modules break circular imports and enable parallel development
 from dependencies import (
+    db_error_log_fields,
     get_current_user_id,
     get_user_and_key_from_api_key,
     CacheData,
@@ -1469,6 +1470,7 @@ async def management_status(request: Request, user_id: str = Depends(get_current
     - organization_name: Organization name
     - role: User's role in organization
     """
+    org_id = None  # known once the user's organization is, for an error's log line
     try:
         # 🔎 DEBUGGER: Log status check initiation
         log.info(
@@ -1648,13 +1650,13 @@ async def management_status(request: Request, user_id: str = Depends(get_current
     except httpx.HTTPStatusError as e:
         # 🔎 DEBUGGER: HTTP error from Supabase (400, 404, 500, etc.)
         error_body = e.response.text if e.response else "No response body"
+        # By status and code; the body only in debug_full (it carries the rows' values).
         log.error(
             "management_status_http_error",
             user_id=user_id,
-            status_code=e.response.status_code if e.response else "unknown",
-            error_body=error_body,
             request_url=str(e.request.url) if e.request else "unknown",
-            exc_info=True
+            exc_info=True,
+            **(await db_error_log_fields(e.response, org_id) if e.response else {"status_code": "unknown"})
         )
         
         # Expose detailed error to help debug
@@ -2090,6 +2092,7 @@ async def management_create_key(
     Create a new API key for a project.
     Any organization member can create keys (developer role sufficient).
     """
+    organization_id = None  # known once the project's is, for an error's log line
     try:
         # Get project's organization
         proj_res = await core.resources.http_client.get(
@@ -2143,15 +2146,14 @@ async def management_create_key(
             }
         )
         
-        # DEBUG: Enhanced error logging to diagnose 400 Bad Request from Supabase
+        # The database's error, by status and code: its body carries the row's values, the key's hash among them.
         if res.status_code != 201:
             log.error(
                 "supabase_key_create_error",
-                status=res.status_code,
-                body=res.text,
                 project_id=project_id,
                 user_id=user_id,
-                key_prefix=key_prefix
+                key_prefix=key_prefix,
+                **await db_error_log_fields(res, organization_id)
             )
             raise HTTPException(
                 status_code=500, 
@@ -2171,14 +2173,13 @@ async def management_create_key(
     except HTTPException:
         raise
     except httpx.HTTPStatusError as e:
-        # DEBUG: Capture full Supabase error response
+        # By status and code; the body only in debug_full (it carries the rows' values).
         log.error(
             "key_create_http_error",
             user_id=user_id,
             project_id=project_id,
-            status_code=e.response.status_code,
-            response_body=e.response.text,
-            error_type=type(e).__name__
+            error_type=type(e).__name__,
+            **await db_error_log_fields(e.response, organization_id)
         )
         raise HTTPException(status_code=500, detail="Key creation failed.")
     except Exception as e:

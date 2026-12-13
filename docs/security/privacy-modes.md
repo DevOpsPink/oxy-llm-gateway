@@ -7,8 +7,10 @@ Oxy supports configurable logging modes to control what is stored. Defaults are 
 - **metadata_only**: Extended metadata; still no prompt/response text.
 - **debug_full**: May log prompts/responses for troubleshooting. Requires `OXY_DEBUG_FULL_LOGS` enabled and explicit privacy_mode=debug_full; use only in non-sensitive contexts.
 
-## Provider errors in the engine's log
+## Provider and database errors in the engine's log
 When a provider answers a request with an error, the engine's log line carries the HTTP status and a redacted message. The body of the answer is the provider's own free text and can echo part of the request, so it is logged only in `debug_full` with `OXY_DEBUG_FULL_LOGS` enabled, and then without the provider's key. In `zero_prompt_logging` and `metadata_only` the body is not logged. This holds for the Anthropic, OpenAI and Google adapters and for the request path that catches their errors; `tests/test_provider_error_bodies_privacy.py` plants a canary in the body of each and fails if it reaches a log line.
+
+The same holds for the answers of the database the engine calls (PostgREST, the vault, the auth service). A failed write is answered with the values of the row in the body ("Key (email)=(someone@example.com) already exists."), so a log line about it carries the HTTP status, PostgREST's error code and the request id, and the body only in `debug_full` with `OXY_DEBUG_FULL_LOGS` enabled, for a call made for an organization. A call that is not for an organization, such as a sign-up, never logs its body. `tests/test_db_error_bodies_privacy.py` plants a canary in the body of each of these answers, and a test fails on any log line in the engine that reads an answer's body by hand.
 
 ## What this does NOT guarantee (best-effort, not an SLA)
 - No universal “never logs anything” guarantee; behavior depends on the selected mode and your deployment; best-effort only.

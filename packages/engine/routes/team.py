@@ -22,7 +22,7 @@ from slowapi.util import get_remote_address
 
 # Import shared resources and dependencies
 from core import resources, log, SUPABASE_URL, RATE_LIMIT_MANAGEMENT_PER_MINUTE, SITE_URL
-from dependencies import get_current_user_id, get_supabase_headers
+from dependencies import db_error_log_fields, get_current_user_id, get_supabase_headers
 from security_utils import log_error_safe
 
 # Import email configuration
@@ -390,9 +390,9 @@ async def invite_team_member(
         )
         
         if invite_res.status_code not in [200, 201]:
-            log.error("team_invite_create_failed", 
-                     status_code=invite_res.status_code,
-                     error=invite_res.text[:500])
+            # By status and code: the body carries the row, the invitee's address and the token's hash among its values.
+            log.error("team_invite_create_failed",
+                     **await db_error_log_fields(invite_res, req.organization_id))
             raise HTTPException(
                 status_code=500,
                 detail="Failed to create invitation"
@@ -472,9 +472,8 @@ async def accept_team_invite(
         )
         
         if res.status_code != 200:
-            log.error("accept_invite_rpc_failed", 
-                     status_code=res.status_code,
-                     error=res.text[:500])
+            log.error("accept_invite_rpc_failed",
+                     **await db_error_log_fields(res))
             raise HTTPException(status_code=500, detail="Failed to accept invitation")
         
         result = res.json()
