@@ -279,11 +279,6 @@ def _reads_a_body(node):
     return False
 
 
-# The e-mail senders' lines (SendGrid and Resend answer with text about a message, not rows of the database)
-# are another class: they name the recipient already, and are left as they are.
-MAIL_SENDERS = {"sendgrid_api_error", "sendgrid_budget_alert_error", "dunning_email_failed", "team_invite_email_failed"}
-
-
 def test_no_log_line_in_the_engine_reads_the_databases_answer_by_hand():
     # The places that did (key creation, the status check, the provider key and the vault, the sign-up and
     # onboarding, the profile, the team's invitations, the dunning query) are found by this; the next one
@@ -297,9 +292,6 @@ def test_no_log_line_in_the_engine_reads_the_databases_answer_by_hand():
             continue
         for node in ast.walk(ast.parse(path.read_text())):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in levels:
-                event = node.args[0].value if node.args and isinstance(node.args[0], ast.Constant) else None
-                if event in MAIL_SENDERS:
-                    continue
                 for kw in node.keywords:
                     if kw.arg and _reads_a_body(kw.value):
                         offenders.append("%s:%d" % (rel, node.lineno))

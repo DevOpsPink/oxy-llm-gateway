@@ -18,6 +18,7 @@ Security:
 - Audit trail for SOC 2
 """
 
+from security_utils import email_for_log
 from fastapi import APIRouter, HTTPException, Request, Depends, BackgroundTasks
 from pydantic import BaseModel, EmailStr, validator
 from typing import Optional
@@ -354,7 +355,7 @@ async def sso_callback(
             if action == "auto_joined":
                 log.info("sso_auto_join_success",
                         user_id=request.user_id,
-                        email=request.email,
+                        email=email_for_log(request.email),
                         organization_id=response_data.get("organization_id"),
                         domain=domain)
                 
@@ -370,7 +371,7 @@ async def sso_callback(
                 # User was already a member
                 log.info("sso_login_existing_member",
                         user_id=request.user_id,
-                        email=request.email,
+                        email=email_for_log(request.email),
                         organization_id=response_data.get("organization_id"))
                 
                 return {
@@ -385,7 +386,7 @@ async def sso_callback(
             
             log.warning("sso_auto_join_failed",
                        user_id=request.user_id,
-                       email=request.email,
+                       email=email_for_log(request.email),
                        reason=reason)
             
             # Redirect to normal onboarding
@@ -399,7 +400,7 @@ async def sso_callback(
     except Exception as e:
         log.error("sso_callback_failed",
                  user_id=request.user_id,
-                 email=request.email,
+                 email=email_for_log(request.email),
                  error=str(e)[:200],
                  exc_info=True)
         

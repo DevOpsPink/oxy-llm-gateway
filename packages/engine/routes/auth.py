@@ -23,7 +23,7 @@ from slowapi.util import get_remote_address
 # Import shared resources and dependencies
 from core import resources, log, SUPABASE_URL, RATE_LIMIT_MANAGEMENT_PER_MINUTE
 from dependencies import db_error_log_fields, get_current_user_id, get_supabase_headers, require_org_admin
-from security_utils import log_error_safe
+from security_utils import database_error_detail, log_error_safe
 
 # ============================================================================
 # ROUTER SETUP
@@ -474,7 +474,7 @@ async def onboard_user(
                          **await db_error_log_fields(res))
                 raise HTTPException(
                     status_code=500,
-                    detail=f"Database error: {error_message}"
+                    detail=database_error_detail(res, "Database error")
                 )
             except (json.JSONDecodeError, KeyError):
                 log.error("onboard_supabase_error_unknown", 

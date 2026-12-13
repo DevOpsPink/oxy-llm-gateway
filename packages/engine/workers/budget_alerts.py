@@ -43,6 +43,9 @@ async def _maybe_await(result):
     return result
 
 
+from security_utils import email_for_log, mail_error_log_fields
+
+
 def _alerts_enabled() -> bool:
     return os.getenv("BUDGET_ALERTS_ENABLED", "true").lower() == "true"
 
@@ -401,23 +404,22 @@ Manage your budget: {SITE_URL.rstrip('/')}/dashboard
         )
         
         if response.status_code == 202:
-            log.info("budget_alert_email_sent", 
-                    email=to_email,
+            log.info("budget_alert_email_sent",
+                    email=email_for_log(to_email),
                     project=project_name,
                     threshold=threshold,
                     urgency=urgency,
                     message="Budget alert email sent successfully via SendGrid")
             return True
         else:
-            log.error("sendgrid_budget_alert_error", 
-                     status_code=response.status_code,
-                     response=response.text,
-                     email=to_email)
+            log.error("sendgrid_budget_alert_error",
+                     email=email_for_log(to_email),
+                     **mail_error_log_fields(response))
             return False
             
     except Exception as e:
-        log.error("budget_alert_email_failed", 
-                 email=to_email, 
+        log.error("budget_alert_email_failed",
+                 email=email_for_log(to_email),
                  error=str(e),
                  exc_info=True,
                  message="Failed to send budget alert email")

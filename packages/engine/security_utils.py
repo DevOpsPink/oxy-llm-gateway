@@ -11,6 +11,9 @@ Features:
   unless the organization's privacy mode is debug_full and the operator allowed it)
 - database_error_summary: the status, the error's code and the request id of a failed
   database call, as short checked tokens: what a log line says instead of the body
+- database_error_detail: the same, as the sentence a caller is told instead of the database's message
+- mask_email, email_for_log, mail_error_log_fields: a recipient's address and a mail service's
+  refusal in a log line: masked, and without the body, unless the operator turned on OXY_DEBUG_FULL_LOGS
 - Encryption utilities for Redis cache
 
 Author: Oxy contributors
@@ -200,6 +203,54 @@ def database_error_summary(response: Any) -> dict:
         request_id = None
     if isinstance(request_id, str) and _REQUEST_ID.match(request_id):
         fields["request_id"] = request_id
+    return fields
+
+
+def database_error_detail(response: Any, what: str) -> str:
+    """
+    The sentence a caller is told about a failed database call, instead of the database's own message
+    ("Key (email)=(someone@example.com) already exists."): what failed, the HTTP status, PostgREST's error
+    code and the request id, the same tokens the log line carries, so that the one can be found from the other.
+    """
+    summary = database_error_summary(response)
+    parts = []
+    if summary.get("status_code") is not None:
+        parts.append("HTTP %s" % summary["status_code"])
+    if "postgrest_code" in summary:
+        parts.append("code %s" % summary["postgrest_code"])
+    if "request_id" in summary:
+        parts.append("request id %s" % summary["request_id"])
+    return "%s (%s)" % (what, ", ".join(parts)) if parts else what
+
+
+def mask_email(address: Any) -> str:
+    """'pat@example.com' becomes 'p***@example.com': the first letter and the domain, which is all a log line needs."""
+    if not isinstance(address, str) or "@" not in address:
+        return "[no address]"
+    local, _, domain = address.strip().rpartition("@")
+    if not local or not domain:
+        return "[no address]"
+    return local[0] + "***@" + domain
+
+
+def email_for_log(address: Any) -> str:
+    """A recipient's address as a log line carries it: masked, whole only while the operator's OXY_DEBUG_FULL_LOGS is on."""
+    if isinstance(address, str) and debug_full_logs_allowed():
+        return address
+    return mask_email(address)
+
+
+def mail_error_log_fields(response: Any, limit: int = 500) -> dict:
+    """
+    Keyword arguments for the log line of a mail service's refusal (SendGrid, Resend): the HTTP status, and
+    the body, which may echo the recipient, only while the operator's OXY_DEBUG_FULL_LOGS is on.
+    """
+    fields: dict = {"status_code": getattr(response, "status_code", None)}
+    if debug_full_logs_allowed():
+        try:
+            fields["error_body"] = safe_text(response.text, limit)
+        except Exception:
+            pass
     return fields
 
 
