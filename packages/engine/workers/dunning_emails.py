@@ -27,7 +27,7 @@ import httpx
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 import structlog
 
-from security_utils import database_error_summary
+from security_utils import database_error_summary, email_for_log, mail_error_log_fields
 
 # Logging
 log = structlog.get_logger()
@@ -161,21 +161,20 @@ async def send_dunning_email(
             )
             
             if response.status_code in [200, 201]:
-                log.info("dunning_email_sent", 
-                        email=recipient["email"], 
+                log.info("dunning_email_sent",
+                        email=email_for_log(recipient["email"]), 
                         template=template_name, 
                         day=age_days)
                 return True
             else:
-                log.error("dunning_email_failed", 
-                         email=recipient["email"], 
-                         status=response.status_code,
-                         error=response.text)
+                log.error("dunning_email_failed",
+                         email=email_for_log(recipient["email"]),
+                         **mail_error_log_fields(response))
                 return False
                 
     except Exception as e:
-        log.error("send_email_exception", 
-                 email=recipient.get("email", "unknown"), 
+        log.error("send_email_exception",
+                 email=email_for_log(recipient.get("email", "unknown")), 
                  error=str(e), 
                  exc_info=True)
         return False
