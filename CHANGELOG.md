@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.1.6] - 2026-12-14
+
+What a failed call to the database or to a mail service says stays out of the log, and an answer to the client no longer repeats the database's text. PostgREST fills the body of a failed write with the values of the row (`Key (email)=(someone@example.com) already exists.`); up to 1.1.5 the engine wrote that body to its log in every privacy mode, and wrote the address an e-mail was going to beside the mail service's answer.
+
+### Security
+
+- The database's error body is out of the log (#65). Up to 1.1.5 it was written, in every privacy mode, by key creation (twice) and the status check in `main.py`; by the lookup of a provider's key and the vault's decryption in `routes/proxy.py`; by the sign-up's profile, the onboarding call (its refusal's message can echo a refused value) and the profile's metadata update in `routes/auth.py`; by creating and accepting an invitation in `routes/team.py` (the row carries the invitee's address and the token's hash); and by the subscriptions query in `workers/dunning_emails.py`. The onboarding call also logged the first 200 characters of every answer, successful ones too, and that answer carries the new organization's API key. A log line about a failed database call now says the HTTP status, PostgREST's error code and the request id, each only when it is a short token. The body is logged only for a call made for an organization in `debug_full` while the operator's `OXY_DEBUG_FULL_LOGS` is on, and never for a call that is not for an organization, such as a sign-up.
+- A recipient's address is masked in the log (#66): `p***@example.com`, the first letter and the domain, in 16 log lines of `routes/billing.py`, `routes/team.py`, `routes/sso.py`, `workers/budget_alerts.py` and `workers/dunning_emails.py`. A mail service's refusal (SendGrid, Resend) is logged by its HTTP status and not by its body, which can echo the recipient. Both come whole only while `OXY_DEBUG_FULL_LOGS` is on.
+- The client is no longer told what the database said (#66). The status check answered with the first 500 characters of the database's body and the onboarding call with PostgREST's `message`; both carry the values of the failed row. They answer `Database query failed (HTTP 400, code 22P02, request id ...)` and `Database error (HTTP 400, code 22P02, request id ...)` now: what failed and the tokens the log line carries, so one finds the other. The HTTP status of the answer is unchanged.
+- Measured: `tests/test_db_error_bodies_privacy.py` (49 tests) plants a canary in the body of the database's answer and looks for it in the log through the real handlers; 33 of the 36 tests that drive the handlers fail on 1.1.5 (the other 3 are `debug_full` with the switch, where the body belongs). `tests/test_email_and_client_errors_privacy.py` (25 tests) plants a canary in a recipient's address and in the database's answer and looks for it in the log and in what the client receives; all 25 fail without #66. A test in each file fails on any log line that reads an answer's body by hand or carries an address unmasked.
+
+### Changed
+
+- An operator who read the database's errors, or the recipients' addresses, in the log now reads the status, the code, the request id and a masked address there, and turns on `debug_full` with `OXY_DEBUG_FULL_LOGS` to read the rest.
+- 762 offline engine tests, 688 before (74 more: 49 and 25 of them the two files above). 1 is skipped without `OXY_API_KEY`. The 13 proofs and the 22 planted violations are unchanged: CI run 49131241631 on 0325558.
+
+`get_user_organizations` still logs the database's body in the development environment only.
+
 ## [1.1.5] - 2026-12-13
 
 A provider's error answer stays out of the log unless the organization asked for `debug_full`. The body of an error is the provider's own free text and can echo part of the request; up to 1.1.4 the Anthropic adapter wrote the first 500 characters of it to the log in every privacy mode, unredacted.
