@@ -358,10 +358,11 @@ async def _provider_key_from_config(organization_id: str, provider_name: str) ->
         
         # STEP 2: Decrypt the key using Supabase Vault RPC function
         # SECURITY: This calls the vault.decrypted_secrets view via RPC
-        # The secret is decrypted server-side and returned over HTTPS
+        # The secret is decrypted server-side and returned over HTTPS. The function
+        # answers only for the organization the secret belongs to, so it is told which.
         vault_res = await resources.http_client.post(
             f"{SUPABASE_URL}/rest/v1/rpc/fn_decrypt_provider_key",
-            json={"p_secret_id": str(key_secret_id)},
+            json={"p_secret_id": str(key_secret_id), "p_organization_id": str(organization_id)},
             headers=get_supabase_headers(),
             timeout=10.0
         )
