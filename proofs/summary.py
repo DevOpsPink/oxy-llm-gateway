@@ -70,8 +70,11 @@ def rows(r, plants):
                         (f.get("budgeted") or {}).get("reached_provider"), (f.get("killed_session") or {}).get("reached_provider")), f["ok"]))
     if "surface" in r:
         s = r["surface"]
-        rows.append(("surface", "Surface", "%s database functions probed with the browser's keys, %s callable; %s tables, %s without RLS; %s policies open to the browser roles"
-                     % (s.get("functions_probed"), len(s.get("callable_by_browser_roles") or []), s.get("tables"),
+        later = s.get("functions_made_later") or {}
+        rows.append(("surface", "Surface", "%s database functions probed with the browser's keys, %s callable; %s functions made after the schema ran, %s callable; "
+                     "%s tables, %s without RLS; %s policies open to the browser roles"
+                     % (s.get("functions_probed"), len(s.get("callable_by_browser_roles") or []),
+                        len(later.get("checked") or []), len(later.get("callable_by_browser_roles") or []), s.get("tables"),
                         len(s.get("tables_without_rls") or []), len(s.get("policies_open_to_browser_roles") or [])), s["ok"]))
     if "keys" in r:
         k = r["keys"]

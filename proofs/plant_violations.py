@@ -28,6 +28,9 @@ script exits non-zero.
   tenancy       agent and session headers are not checked against the key's organization
   revoke        revoking a key leaves its cached record in Redis
   failclosed    with Redis down, the budget check and the kill check fail open
+  surface_later a function made after the schema ran is executable by PUBLIC again
+                (the global default privilege is back)
+  decrypt_check the provider-key function checks neither its caller nor its organization
   surface       browser roles may execute every function; webhooks loses RLS;
                 a policy lets anyone insert into sso_audit_log
   keys          the Redis cache is named by the raw API key
@@ -81,11 +84,29 @@ SEED_CHECK = (
 )
 
 COMPAT = (ROOT / "db" / "supabase-compat.sql").read_text()
+SCHEMA = (ROOT / "db" / "schema.sql").read_text()
 
 
-def _statement(start, end):
-    i = COMPAT.index(start)
-    return COMPAT[i:COMPAT.index(end, i) + len(end)]
+def _statement(start, end, text=None):
+    text = COMPAT if text is None else text
+    i = text.index(start)
+    return text[i:text.index(end, i) + len(end)]
+
+
+# The provider-key function as shipped, and as 1.1.6 had it (two arguments here, so the same
+# calls reach it): no check of the caller's role, none of the organization.
+DECRYPT_NOW = _statement("CREATE OR REPLACE FUNCTION fn_decrypt_provider_key(", "$$;", SCHEMA)
+DECRYPT_UNCHECKED = (
+    "CREATE OR REPLACE FUNCTION fn_decrypt_provider_key(p_secret_id UUID, p_organization_id UUID) "
+    "RETURNS JSON LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, vault, extensions, temp AS $$ "
+    "DECLARE v_secret TEXT; BEGIN "
+    "SELECT decrypted_secret INTO v_secret FROM vault.decrypted_secrets WHERE id = p_secret_id; "
+    "IF v_secret IS NULL THEN SELECT decrypted_secret INTO v_secret FROM vault.decrypted_secrets "
+    "WHERE name LIKE '%' || p_secret_id::text || '%'; END IF; "
+    "IF v_secret IS NULL THEN RAISE EXCEPTION 'Secret not found: %', p_secret_id; END IF; "
+    "RETURN json_build_object('decrypted_secret', v_secret); END; $$;"
+)
+assert "p_organization_id" in DECRYPT_NOW and "service_role" in DECRYPT_NOW, "the provider-key plant's anchors moved"
 
 
 # The vault as shipped, and as 1.1.0 had it: put back exactly what the file says afterwards.
@@ -230,6 +251,18 @@ PLANTS = {
                 "REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM anon, authenticated; "
                 "ALTER TABLE webhooks ENABLE ROW LEVEL SECURITY; "
                 "DROP POLICY IF EXISTS planted_open_insert ON sso_audit_log;"),
+        "edits": [],
+    },
+    "surface_later": {
+        # PostgreSQL's own default again: a function made after the schema ran starts with EXECUTE for PUBLIC.
+        "proof": "surface", "run": "surface",
+        "sql": ("ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT EXECUTE ON FUNCTIONS TO PUBLIC;",
+                "ALTER DEFAULT PRIVILEGES FOR ROLE postgres REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;"),
+        "edits": [],
+    },
+    "decrypt_check": {
+        "proof": "surface", "run": "surface",
+        "sql": (DECRYPT_UNCHECKED, DECRYPT_NOW),
         "edits": [],
     },
     "keys": {
