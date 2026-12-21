@@ -1,0 +1,6 @@
+# Laid over the stack by proofs/plant_violations.py (prepared_statements): PostgREST with
+# the setting docker-compose.yml turns off back at its default, to see the surface proof fail.
+services:
+  postgrest:
+    environment:
+      PGRST_DB_PREPARED_STATEMENTS: "true"

@@ -716,14 +716,33 @@ def _function_creators():
     return sorted(set(owners) | {"postgres"})
 
 
+# A function made after the schema ran, in each language: a SQL function can be planned into the query and a
+# plpgsql one cannot, and a browser role must be refused by either.
+LATER_FUNCTIONS = (
+    ("sql", "LANGUAGE sql AS 'SELECT current_user::text'"),
+    ("plpgsql", "LANGUAGE plpgsql AS $f$ BEGIN RETURN current_user::text; END $f$"),
+)
+LATER_ROUNDS = 12  # calls per role: the pooled connections are not all the same one
+
+
+def _browser_call(url, headers):
+    """One call as a browser role. A refusal is final; any other answer but 200 (a 5xx while the
+    pool is busy, a 404 while the schema cache reloads) is asked again."""
+    for _ in range(4):
+        st, payload, _ = http("POST", url, {}, headers)
+        if st == 200 or _rpc_denied(st, payload):
+            break
+        time.sleep(1)
+    return st, payload
+
+
 def _functions_made_later(roles, creators):
     """A function made after the schema ran, by each role that makes functions, in each schema
-    PostgREST serves: the browser roles must not be able to execute it. Returns (checked, open, details),
-    open as "schema.function as role (HTTP n, ...)" for each that a browser role can still call;
-    each carries what tells the causes apart: the role the function ran as (it answers
-    current_user), what the database says that role may do (has_function_privilege), the
-    function's ACL and the default ACL it was made under. The third element is the same for
-    every function made, open or not."""
+    PostgREST serves and in each language (LATER_FUNCTIONS): the browser roles must not be able to
+    execute it, however many times and on whichever pooled connection it is called after the
+    engine's role has. Returns (checked, open, details), open as "schema.function by creator (language)
+    as role: answered n of m calls (HTTP, ran as, has_function_privilege; ACLs)" for each that a
+    browser role could call; details is the same for every function made, open or not."""
     checked, open_, details = [], [], []
     details.append("roles (superuser, inherits, bypass RLS): " + ", ".join(psql(
         "SELECT rolname || ' ' || rolsuper || '/' || rolinherit || '/' || rolbypassrls FROM pg_roles "
@@ -736,42 +755,54 @@ def _functions_made_later(roles, creators):
         for schema in ("public", "auth"):
             if psql("SELECT has_schema_privilege('%s', '%s', 'CREATE')" % (creator, schema)) != ["t"]:
                 continue  # this role cannot make a function there
-            name = "oxyproof_%s" % uuid.uuid4().hex[:10]
-            qualified = "%s.%s" % (schema, name)
-            url, profile = "%s/rest/v1/rpc/%s" % (SUPA, name), {"Content-Profile": schema}
-            try:
-                psql("SET ROLE \"%s\"; CREATE FUNCTION %s() RETURNS text LANGUAGE sql AS 'SELECT current_user::text'; RESET ROLE;"
-                     % (creator, qualified))
-                # The engine's role is given it so that PostgREST can be seen to serve the function:
-                # a refusal below is then the browser role's own, never a function PostgREST does not know.
-                psql("GRANT EXECUTE ON FUNCTION %s() TO service_role; NOTIFY pgrst, 'reload schema'" % qualified)
-                served, served_as = False, None
-                for _ in range(30):
-                    st, payload, _ = http("POST", url, {}, {**SERVICE_HEADERS, **profile})
-                    if st == 200:
-                        served, served_as = True, payload
-                        break
-                    time.sleep(1)
-                checked.append("%s by %s" % (qualified, creator))
-                acl = " ".join(psql("SELECT coalesce(proacl::text, 'NULL') FROM pg_proc WHERE oid = '%s()'::regprocedure" % qualified))
-                default_acl = " ".join(psql("SELECT CASE WHEN defaclnamespace = 0 THEN 'global' ELSE defaclnamespace::regnamespace::text END || ' ' || defaclacl::text "
-                                            "FROM pg_default_acl WHERE defaclobjtype = 'f' AND defaclrole = '%s'::regrole ORDER BY 1"
-                                            % creator)) or "none"
-                note = "proacl %s, default ACL of %s: %s" % (acl, creator, default_acl)
-                details.append("%s by %s: service_role ran it as %s; %s" % (qualified, creator, served_as, note))
-                if not served:
-                    open_.append("%s by %s: PostgREST never served it (%s)" % (qualified, creator, note))
-                    continue
-                for role, hdrs in roles.items():
-                    st, payload, _ = http("POST", url, {}, {**hdrs, **profile})
-                    held = psql("SELECT has_function_privilege('%s', '%s()', 'EXECUTE')" % (role, qualified)) == ["t"]
-                    ran_as = payload if st == 200 else "-"
-                    details.append("%s as %s: HTTP %s, ran as %s, has_function_privilege %s" % (qualified, role, st, ran_as, held))
-                    if held or not _rpc_denied(st, payload):
-                        open_.append("%s by %s as %s (HTTP %s, ran as %s, has_function_privilege %s; %s)"
-                                     % (qualified, creator, role, st, ran_as, held, note))
-            finally:
-                psql("DROP FUNCTION IF EXISTS %s(); NOTIFY pgrst, 'reload schema'" % qualified)
+            for language, body in LATER_FUNCTIONS:
+                name = "oxyproof_%s" % uuid.uuid4().hex[:10]
+                qualified = "%s.%s" % (schema, name)
+                label = "%s by %s (%s)" % (qualified, creator, language)
+                url, profile = "%s/rest/v1/rpc/%s" % (SUPA, name), {"Content-Profile": schema}
+                try:
+                    psql("SET ROLE \"%s\"; CREATE FUNCTION %s() RETURNS text %s; RESET ROLE;" % (creator, qualified, body))
+                    # The engine's role is given it so that PostgREST can be seen to serve the function:
+                    # a refusal below is then the browser role's own, never a function PostgREST does not know.
+                    psql("GRANT EXECUTE ON FUNCTION %s() TO service_role; NOTIFY pgrst, 'reload schema'" % qualified)
+                    served, served_as = False, None
+                    for _ in range(30):
+                        st, payload, _ = http("POST", url, {}, {**SERVICE_HEADERS, **profile})
+                        if st == 200:
+                            served, served_as = True, payload
+                            break
+                        time.sleep(1)
+                    checked.append(label)
+                    acl = " ".join(psql("SELECT coalesce(proacl::text, 'NULL') FROM pg_proc WHERE oid = '%s()'::regprocedure" % qualified))
+                    default_acl = " ".join(psql(
+                        "SELECT CASE WHEN defaclnamespace = 0 THEN 'global' ELSE defaclnamespace::regnamespace::text END || ' ' || defaclacl::text "
+                        "FROM pg_default_acl WHERE defaclobjtype = 'f' AND defaclrole = '%s'::regrole ORDER BY 1" % creator)) or "none"
+                    note = "proacl %s, default ACL of %s: %s" % (acl, creator, default_acl)
+                    details.append("%s: service_role ran it as %s; %s" % (label, served_as, note))
+                    if not served:
+                        open_.append("%s: PostgREST never served it (%s)" % (label, note))
+                        continue
+                    answered = {role: [] for role in roles}
+                    other = {role: [] for role in roles}
+                    for _ in range(LATER_ROUNDS):
+                        # the engine's role first, then each browser role
+                        http("POST", url, {}, {**SERVICE_HEADERS, **profile})
+                        for role, hdrs in roles.items():
+                            st, payload = _browser_call(url, {**hdrs, **profile})
+                            if st == 200:
+                                answered[role].append(payload)
+                            elif not _rpc_denied(st, payload):
+                                other[role].append(st)
+                    for role in roles:
+                        held = psql("SELECT has_function_privilege('%s', '%s()', 'EXECUTE')" % (role, qualified)) == ["t"]
+                        outcome = "answered %d of %d calls (ran as %s), another status on %d (%s), has_function_privilege %s" % (
+                            len(answered[role]), LATER_ROUNDS, sorted(set(answered[role])) or "-", len(other[role]),
+                            sorted(set(other[role])) or "-", held)
+                        details.append("%s as %s: %s" % (label, role, outcome))
+                        if held or answered[role] or other[role]:
+                            open_.append("%s as %s: %s; %s" % (label, role, outcome, note))
+                finally:
+                    psql("DROP FUNCTION IF EXISTS %s(); NOTIFY pgrst, 'reload schema'" % qualified)
     return checked, open_, details
 
 
