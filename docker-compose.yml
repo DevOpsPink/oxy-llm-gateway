@@ -135,6 +135,8 @@ services:
       PGRST_DB_ANON_ROLE: anon
       PGRST_JWT_SECRET: ${SUPABASE_JWT_SECRET:-oxy-local-dev-jwt-secret-32chars-min-please-override-in-prod}
       PGRST_DB_USE_LEGACY_GUCS: "false"
+      # Each request is planned for the role that makes it (proofs/run_proofs.py, surface).
+      PGRST_DB_PREPARED_STATEMENTS: "false"
       # Aggregate functions (sum/count/avg/min/max in `select=`) are opt-in
       # since PostgREST 12; many engine routes (attribution, intelligence,
       # cost-optimizer) rely on them, so enable explicitly.

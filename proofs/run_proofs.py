@@ -38,9 +38,11 @@ Proofs: what Oxy claims, measured against a recording fake provider.
             checked through Redis are refused or decided by the database, never
             served unchecked: 0 of them reach the provider.
   surface   With the browser's anon key, and with a signed-in user's token, no
-            database function of the engine can be called through /rest/v1/rpc;
-            every table has row-level security and no policy lets the browser
-            roles read or write everything.
+            database function of the engine can be called through /rest/v1/rpc,
+            nor can one made after the schema ran, by each role that makes
+            functions; the function that decrypts a provider key checks its own
+            caller and organization; every table has row-level security and no
+            policy lets the browser roles read or write everything.
   keys      No tenant's API key is in Redis, in any key name or value. A provider
             key in the bundled vault gets a fresh salt and IV each time it is
             stored, and a changed ciphertext fails to decrypt.
@@ -701,10 +703,147 @@ def _dummy(sqltype):
     return "proof"
 
 
+def _rpc_denied(status, payload):
+    """PostgREST's answer to a call the database refused: 401 or 403, SQLSTATE 42501."""
+    return status in (401, 403) or (isinstance(payload, dict) and payload.get("code") == "42501")
+
+
+def _function_creators():
+    """The roles that make functions on this stack: every owner of a function in a schema PostgREST
+    serves (public, auth), and postgres, which runs db/schema.sql and the operator's psql."""
+    owners = psql("SELECT DISTINCT pg_get_userbyid(p.proowner) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
+                  "WHERE n.nspname IN ('public', 'auth')")
+    return sorted(set(owners) | {"postgres"})
+
+
+# A function made after the schema ran, in each language: a SQL function can be planned into the query and a
+# plpgsql one cannot, and a browser role must be refused by either.
+LATER_FUNCTIONS = (
+    ("sql", "LANGUAGE sql AS 'SELECT current_user::text'"),
+    ("plpgsql", "LANGUAGE plpgsql AS $f$ BEGIN RETURN current_user::text; END $f$"),
+)
+LATER_ROUNDS = 12  # calls per role: the pooled connections are not all the same one
+
+
+def _browser_call(url, headers):
+    """One call as a browser role. A refusal is final; any other answer but 200 (a 5xx while the
+    pool is busy, a 404 while the schema cache reloads) is asked again."""
+    for _ in range(4):
+        st, payload, _ = http("POST", url, {}, headers)
+        if st == 200 or _rpc_denied(st, payload):
+            break
+        time.sleep(1)
+    return st, payload
+
+
+def _functions_made_later(roles, creators):
+    """A function made after the schema ran, by each role that makes functions, in each schema
+    PostgREST serves and in each language (LATER_FUNCTIONS): the browser roles must not be able to
+    execute it, however many times and on whichever pooled connection it is called after the
+    engine's role has. Returns (checked, open, details), open as "schema.function by creator (language)
+    as role: answered n of m calls (HTTP, ran as, has_function_privilege; ACLs)" for each that a
+    browser role could call; details is the same for every function made, open or not."""
+    checked, open_, details = [], [], []
+    details.append("roles (superuser, inherits, bypass RLS): " + ", ".join(psql(
+        "SELECT rolname || ' ' || rolsuper || '/' || rolinherit || '/' || rolbypassrls FROM pg_roles "
+        "WHERE rolname IN ('anon', 'authenticated', 'service_role', 'authenticator', 'postgres') ORDER BY 1")))
+    details.append("memberships: " + ", ".join(psql(
+        "SELECT member::regrole || ' in ' || roleid::regrole FROM pg_auth_members "
+        "WHERE member::regrole::text IN ('anon', 'authenticated', 'service_role', 'authenticator') "
+        "OR roleid::regrole::text IN ('anon', 'authenticated', 'service_role', 'authenticator') ORDER BY 1")))
+    for creator in creators:
+        for schema in ("public", "auth"):
+            if psql("SELECT has_schema_privilege('%s', '%s', 'CREATE')" % (creator, schema)) != ["t"]:
+                continue  # this role cannot make a function there
+            for language, body in LATER_FUNCTIONS:
+                name = "oxyproof_%s" % uuid.uuid4().hex[:10]
+                qualified = "%s.%s" % (schema, name)
+                label = "%s by %s (%s)" % (qualified, creator, language)
+                url, profile = "%s/rest/v1/rpc/%s" % (SUPA, name), {"Content-Profile": schema}
+                try:
+                    psql("SET ROLE \"%s\"; CREATE FUNCTION %s() RETURNS text %s; RESET ROLE;" % (creator, qualified, body))
+                    # The engine's role is given it so that PostgREST can be seen to serve the function:
+                    # a refusal below is then the browser role's own, never a function PostgREST does not know.
+                    psql("GRANT EXECUTE ON FUNCTION %s() TO service_role; NOTIFY pgrst, 'reload schema'" % qualified)
+                    served, served_as = False, None
+                    for _ in range(30):
+                        st, payload, _ = http("POST", url, {}, {**SERVICE_HEADERS, **profile})
+                        if st == 200:
+                            served, served_as = True, payload
+                            break
+                        time.sleep(1)
+                    checked.append(label)
+                    acl = " ".join(psql("SELECT coalesce(proacl::text, 'NULL') FROM pg_proc WHERE oid = '%s()'::regprocedure" % qualified))
+                    default_acl = " ".join(psql(
+                        "SELECT CASE WHEN defaclnamespace = 0 THEN 'global' ELSE defaclnamespace::regnamespace::text END || ' ' || defaclacl::text "
+                        "FROM pg_default_acl WHERE defaclobjtype = 'f' AND defaclrole = '%s'::regrole ORDER BY 1" % creator)) or "none"
+                    note = "proacl %s, default ACL of %s: %s" % (acl, creator, default_acl)
+                    details.append("%s: service_role ran it as %s; %s" % (label, served_as, note))
+                    if not served:
+                        open_.append("%s: PostgREST never served it (%s)" % (label, note))
+                        continue
+                    answered = {role: [] for role in roles}
+                    other = {role: [] for role in roles}
+                    for _ in range(LATER_ROUNDS):
+                        # the engine's role first, then each browser role
+                        http("POST", url, {}, {**SERVICE_HEADERS, **profile})
+                        for role, hdrs in roles.items():
+                            st, payload = _browser_call(url, {**hdrs, **profile})
+                            if st == 200:
+                                answered[role].append(payload)
+                            elif not _rpc_denied(st, payload):
+                                other[role].append(st)
+                    for role in roles:
+                        held = psql("SELECT has_function_privilege('%s', '%s()', 'EXECUTE')" % (role, qualified)) == ["t"]
+                        outcome = "answered %d of %d calls (ran as %s), another status on %d (%s), has_function_privilege %s" % (
+                            len(answered[role]), LATER_ROUNDS, sorted(set(answered[role])) or "-", len(other[role]),
+                            sorted(set(other[role])) or "-", held)
+                        details.append("%s as %s: %s" % (label, role, outcome))
+                        if held or answered[role] or other[role]:
+                            open_.append("%s as %s: %s; %s" % (label, role, outcome, note))
+                finally:
+                    psql("DROP FUNCTION IF EXISTS %s(); NOTIFY pgrst, 'reload schema'" % qualified)
+    return checked, open_, details
+
+
+def _provider_key_function(t, other):
+    """fn_decrypt_provider_key answers the engine for the organization the secret belongs to, and
+    refuses, by its own check, another organization and a browser role that was handed EXECUTE
+    (the REVOKE is not the only thing between a key and the browser). The key is a canary; it
+    never reaches the results."""
+    canary = "sk-proof-vault-" + uuid.uuid4().hex
+    owner = psql("SELECT user_id FROM organization_members WHERE organization_id = '%s' LIMIT 1" % t.org)[0]
+    secret = psql("SELECT key_secret_id FROM fn_update_provider_key('%s', '%s', 'openai', '%s')" % (t.org, owner, canary))[0]
+    url = SUPA + "/rest/v1/rpc/fn_decrypt_provider_key"
+    body = {"p_secret_id": secret, "p_organization_id": t.org}
+    browser = {"anon": {"apikey": ANON}, "authenticated": {"apikey": ANON, "Authorization": "Bearer " + t.jwt}}
+    out, refused = {}, {}
+    try:
+        st, payload, _ = http("POST", url, body, SERVICE_HEADERS)
+        out["engine_call_answered"] = st == 200 and isinstance(payload, dict) and payload.get("decrypted_secret") == canary
+        st, payload, _ = http("POST", url, {**body, "p_organization_id": other.org}, SERVICE_HEADERS)
+        out["other_organization_refused"] = _rpc_denied(st, payload) and canary not in json.dumps(payload)
+        psql("GRANT EXECUTE ON FUNCTION fn_decrypt_provider_key(UUID, UUID) TO anon, authenticated")
+        try:
+            for role, hdrs in browser.items():
+                st, payload, _ = http("POST", url, body, hdrs)
+                refused[role] = _rpc_denied(st, payload) and canary not in json.dumps(payload)
+        finally:
+            psql("REVOKE EXECUTE ON FUNCTION fn_decrypt_provider_key(UUID, UUID) FROM anon, authenticated")
+        out["browser_roles_refused_with_execute"] = refused
+    finally:
+        psql("DELETE FROM providers WHERE key_secret_id = '%s'; DELETE FROM vault.secrets WHERE name LIKE '%%%s%%'" % (secret, secret))
+    out["ok"] = bool(out.get("engine_call_answered") and out.get("other_organization_refused")
+                     and refused and all(refused.values()))
+    return out
+
+
 def proof_surface(results, tenants):
-    """The browser roles cannot call the engine's database functions or read unprotected tables."""
+    """The browser roles cannot call the engine's database functions, the ones made later included,
+    or read unprotected tables; the provider-key function checks its caller and organization itself."""
     t = Tenant("surface", Decimal("0"))
-    tenants.append(t)
+    other = Tenant("surface-other", Decimal("0"))
+    tenants.extend([t, other])
     roles = {"anon": {"apikey": ANON}, "authenticated": {"apikey": ANON, "Authorization": "Bearer " + t.jwt}}
     reachable = []
     funcs = _schema_functions()
@@ -714,9 +853,11 @@ def proof_surface(results, tenants):
         body = {p: _dummy(ty) for p, ty in params}
         for role, hdrs in roles.items():
             st, payload, _ = http("POST", "%s/rest/v1/rpc/%s" % (SUPA, name), body, hdrs)
-            denied = st in (401, 403) or (isinstance(payload, dict) and payload.get("code") == "42501")
-            if not denied and st != 404:
+            if not _rpc_denied(st, payload) and st != 404:
                 reachable.append("%s as %s (HTTP %s)" % (name, role, st))
+    creators = _function_creators()
+    later_checked, later_open, later_details = _functions_made_later(roles, creators)
+    key_function = _provider_key_function(t, other)
     leaked = []
     for table in ("admin_audit_logs", "notification_settings", "org_monthly_usage", "webhooks"):
         for role, hdrs in roles.items():
@@ -739,8 +880,12 @@ def proof_surface(results, tenants):
                          "WHERE schemaname = 'public' AND roles && ARRAY['public', 'anon', 'authenticated']::name[] "
                          "AND (qual = 'true' OR with_check = 'true') "
                          "AND NOT (cmd = 'SELECT' AND tablename IN ('achievement_types', 'prompts', 'prompt_ratings')) ORDER BY 1")
-    results["surface"] = {"ok": not reachable and not leaked and not without_rls and not open_policies and bool(tables_total),
+    results["surface"] = {"ok": not reachable and not leaked and not without_rls and not open_policies and bool(tables_total)
+                                and bool(later_checked) and not later_open and key_function["ok"],
                           "functions_probed": len(funcs), "callable_by_browser_roles": reachable,
+                          "functions_made_later": {"roles": creators, "checked": later_checked, "callable_by_browser_roles": later_open,
+                                                   "details": later_details},
+                          "provider_key_function": key_function,
                           "table_exposure": sorted(set(leaked)), "tables": int(tables_total[0]) if tables_total else None,
                           "tables_without_rls": without_rls, "policies_open_to_browser_roles": open_policies}
 

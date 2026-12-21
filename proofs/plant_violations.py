@@ -28,6 +28,10 @@ script exits non-zero.
   tenancy       agent and session headers are not checked against the key's organization
   revoke        revoking a key leaves its cached record in Redis
   failclosed    with Redis down, the budget check and the kill check fail open
+  surface_later a function made after the schema ran is executable by PUBLIC again
+                (the global default privilege is back)
+  decrypt_check the provider-key function checks neither its caller nor its organization
+  prepared_statements PostgREST's prepared statements are on again (its default)
   surface       browser roles may execute every function; webhooks loses RLS;
                 a policy lets anyone insert into sso_audit_log
   keys          the Redis cache is named by the raw API key
@@ -50,6 +54,7 @@ import shlex
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -81,11 +86,29 @@ SEED_CHECK = (
 )
 
 COMPAT = (ROOT / "db" / "supabase-compat.sql").read_text()
+SCHEMA = (ROOT / "db" / "schema.sql").read_text()
 
 
-def _statement(start, end):
-    i = COMPAT.index(start)
-    return COMPAT[i:COMPAT.index(end, i) + len(end)]
+def _statement(start, end, text=None):
+    text = COMPAT if text is None else text
+    i = text.index(start)
+    return text[i:text.index(end, i) + len(end)]
+
+
+# The provider-key function as shipped, and as 1.1.6 had it (two arguments here, so the same
+# calls reach it): no check of the caller's role, none of the organization.
+DECRYPT_NOW = _statement("CREATE OR REPLACE FUNCTION fn_decrypt_provider_key(", "$$;", SCHEMA)
+DECRYPT_UNCHECKED = (
+    "CREATE OR REPLACE FUNCTION fn_decrypt_provider_key(p_secret_id UUID, p_organization_id UUID) "
+    "RETURNS JSON LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, vault, extensions, temp AS $$ "
+    "DECLARE v_secret TEXT; BEGIN "
+    "SELECT decrypted_secret INTO v_secret FROM vault.decrypted_secrets WHERE id = p_secret_id; "
+    "IF v_secret IS NULL THEN SELECT decrypted_secret INTO v_secret FROM vault.decrypted_secrets "
+    "WHERE name LIKE '%' || p_secret_id::text || '%'; END IF; "
+    "IF v_secret IS NULL THEN RAISE EXCEPTION 'Secret not found: %', p_secret_id; END IF; "
+    "RETURN json_build_object('decrypted_secret', v_secret); END; $$;"
+)
+assert "p_organization_id" in DECRYPT_NOW and "service_role" in DECRYPT_NOW, "the provider-key plant's anchors moved"
 
 
 # The vault as shipped, and as 1.1.0 had it: put back exactly what the file says afterwards.
@@ -97,7 +120,8 @@ VAULT_OLD = (VAULT_NOW.replace("pgp_sym_encrypt(new_secret, vault._passphrase(),
                       "convert_from(decrypt(secret, vault._key(), 'aes'), 'utf8')"))
 assert VAULT_OLD.count("'aes'") == VAULT_NOW.count("'aes'") + 2, "the vault plant's anchors moved"
 
-# name: proof that must fail, proofs to run, source edits (file, old, new), SQL (plant, undo), services to restart
+# name: proof that must fail, proofs to run, source edits (file, old, new), SQL (plant, undo), services to restart,
+# a compose file to lay over the stack's (PostgREST is recreated with it, and again without it afterwards)
 PLANTS = {
     "budget": {
         "proof": "budget", "run": "budget",
@@ -232,6 +256,24 @@ PLANTS = {
                 "DROP POLICY IF EXISTS planted_open_insert ON sso_audit_log;"),
         "edits": [],
     },
+    "surface_later": {
+        # PostgreSQL's own default again: a function made after the schema ran starts with EXECUTE for PUBLIC.
+        "proof": "surface", "run": "surface",
+        "sql": ("ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT EXECUTE ON FUNCTIONS TO PUBLIC;",
+                "ALTER DEFAULT PRIVILEGES FOR ROLE postgres REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;"),
+        "edits": [],
+    },
+    "decrypt_check": {
+        "proof": "surface", "run": "surface",
+        "sql": (DECRYPT_UNCHECKED, DECRYPT_NOW),
+        "edits": [],
+    },
+    "prepared_statements": {
+        # PostgREST as it ships: the setting docker-compose.yml turns off is back (an overlay, PostgREST recreated).
+        "proof": "surface", "run": "surface",
+        "overlay": "proofs/docker-compose.plant-prepared.yml",
+        "edits": [],
+    },
     "keys": {
         "proof": "keys", "run": "dlp,keys",
         "edits": [("dependencies.py",
@@ -300,6 +342,27 @@ def psql(sql):
     compose("exec", "-T", "postgres", "psql", "-U", "postgres", "-d", "oxy", "-v", "ON_ERROR_STOP=1", "-c", sql)
 
 
+def recreate_postgrest(overlay=None):
+    """PostgREST again from the compose files, with one more file over them when given. It may come
+    back on another address, so the nginx in front of it is restarted, and the services that talk
+    to it through that nginx."""
+    subprocess.run(COMPOSE + (["-f", overlay] if overlay else []) + ["up", "-d", "--no-deps", "--force-recreate", "postgrest"],
+                   cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
+    restart(["nginx-postgrest", "engine", "worker-budget"])
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        try:
+            urllib.request.urlopen("http://localhost:8080/rest/v1/", timeout=3).close()
+            return
+        except urllib.error.HTTPError as e:
+            if e.code < 500:
+                return  # PostgREST answered, with a refusal
+        except Exception:
+            pass
+        time.sleep(2)
+    sys.exit("PostgREST did not come back")
+
+
 def run_proof(names, out):
     r = subprocess.run([sys.executable, str(ROOT / "proofs" / "run_proofs.py"), "--only", names, "--out", str(out)], cwd=ROOT,
                        capture_output=True, text=True)
@@ -326,6 +389,8 @@ def main():
                 path.write_text(current.replace(old, new))
             if plant.get("sql"):
                 psql(plant["sql"][0])
+            if plant.get("overlay"):
+                recreate_postgrest(plant["overlay"])
             if plant["edits"]:
                 restart(services)
             out = ROOT / "proofs" / ("plant-%s.json" % name)
@@ -343,6 +408,8 @@ def main():
                 path.write_text(text)
             if originals:
                 restart(services)
+            if plant.get("overlay"):
+                recreate_postgrest()
     Path(args.out).write_text(json.dumps(report, indent=2) + "\n")
     sys.exit(1 if failed_to_fail else 0)
 
