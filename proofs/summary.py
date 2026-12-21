@@ -75,7 +75,9 @@ def rows(r, plants):
                      "%s tables, %s without RLS; %s policies open to the browser roles"
                      % (s.get("functions_probed"), len(s.get("callable_by_browser_roles") or []),
                         len(later.get("checked") or []), len(later.get("callable_by_browser_roles") or []), s.get("tables"),
-                        len(s.get("tables_without_rls") or []), len(s.get("policies_open_to_browser_roles") or [])), s["ok"]))
+                        len(s.get("tables_without_rls") or []), len(s.get("policies_open_to_browser_roles") or []))
+                     # what a failing run found, so the run page itself says which function and which role
+                     + ("" if s["ok"] else "".join("; " + x for x in (later.get("callable_by_browser_roles") or [])[:6])), s["ok"]))
     if "keys" in r:
         k = r["keys"]
         v = k.get("vault") or {}

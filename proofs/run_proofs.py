@@ -718,9 +718,20 @@ def _function_creators():
 
 def _functions_made_later(roles, creators):
     """A function made after the schema ran, by each role that makes functions, in each schema
-    PostgREST serves: the browser roles must not be able to execute it. Returns (checked, open),
-    open as "schema.function as role (HTTP n)" for each that a browser role can still call."""
-    checked, open_ = [], []
+    PostgREST serves: the browser roles must not be able to execute it. Returns (checked, open, details),
+    open as "schema.function as role (HTTP n, ...)" for each that a browser role can still call;
+    each carries what tells the causes apart: the role the function ran as (it answers
+    current_user), what the database says that role may do (has_function_privilege), the
+    function's ACL and the default ACL it was made under. The third element is the same for
+    every function made, open or not."""
+    checked, open_, details = [], [], []
+    details.append("roles (superuser, inherits, bypass RLS): " + ", ".join(psql(
+        "SELECT rolname || ' ' || rolsuper || '/' || rolinherit || '/' || rolbypassrls FROM pg_roles "
+        "WHERE rolname IN ('anon', 'authenticated', 'service_role', 'authenticator', 'postgres') ORDER BY 1")))
+    details.append("memberships: " + ", ".join(psql(
+        "SELECT member::regrole || ' in ' || roleid::regrole FROM pg_auth_members "
+        "WHERE member::regrole::text IN ('anon', 'authenticated', 'service_role', 'authenticator') "
+        "OR roleid::regrole::text IN ('anon', 'authenticated', 'service_role', 'authenticator') ORDER BY 1")))
     for creator in creators:
         for schema in ("public", "auth"):
             if psql("SELECT has_schema_privilege('%s', '%s', 'CREATE')" % (creator, schema)) != ["t"]:
@@ -729,29 +740,39 @@ def _functions_made_later(roles, creators):
             qualified = "%s.%s" % (schema, name)
             url, profile = "%s/rest/v1/rpc/%s" % (SUPA, name), {"Content-Profile": schema}
             try:
-                psql("SET ROLE \"%s\"; CREATE FUNCTION %s() RETURNS integer LANGUAGE sql AS 'SELECT 1'; RESET ROLE;" % (creator, qualified))
+                psql("SET ROLE \"%s\"; CREATE FUNCTION %s() RETURNS text LANGUAGE sql AS 'SELECT current_user::text'; RESET ROLE;"
+                     % (creator, qualified))
                 # The engine's role is given it so that PostgREST can be seen to serve the function:
                 # a refusal below is then the browser role's own, never a function PostgREST does not know.
                 psql("GRANT EXECUTE ON FUNCTION %s() TO service_role; NOTIFY pgrst, 'reload schema'" % qualified)
-                served = False
+                served, served_as = False, None
                 for _ in range(30):
-                    st, _, _ = http("POST", url, {}, {**SERVICE_HEADERS, **profile})
+                    st, payload, _ = http("POST", url, {}, {**SERVICE_HEADERS, **profile})
                     if st == 200:
-                        served = True
+                        served, served_as = True, payload
                         break
                     time.sleep(1)
                 checked.append("%s by %s" % (qualified, creator))
+                acl = " ".join(psql("SELECT coalesce(proacl::text, 'NULL') FROM pg_proc WHERE oid = '%s()'::regprocedure" % qualified))
+                default_acl = " ".join(psql("SELECT CASE WHEN defaclnamespace = 0 THEN 'global' ELSE defaclnamespace::regnamespace::text END || ' ' || defaclacl::text "
+                                            "FROM pg_default_acl WHERE defaclobjtype = 'f' AND defaclrole = '%s'::regrole ORDER BY 1"
+                                            % creator)) or "none"
+                note = "proacl %s, default ACL of %s: %s" % (acl, creator, default_acl)
+                details.append("%s by %s: service_role ran it as %s; %s" % (qualified, creator, served_as, note))
                 if not served:
-                    open_.append("%s by %s: PostgREST never served it" % (qualified, creator))
+                    open_.append("%s by %s: PostgREST never served it (%s)" % (qualified, creator, note))
                     continue
                 for role, hdrs in roles.items():
                     st, payload, _ = http("POST", url, {}, {**hdrs, **profile})
                     held = psql("SELECT has_function_privilege('%s', '%s()', 'EXECUTE')" % (role, qualified)) == ["t"]
+                    ran_as = payload if st == 200 else "-"
+                    details.append("%s as %s: HTTP %s, ran as %s, has_function_privilege %s" % (qualified, role, st, ran_as, held))
                     if held or not _rpc_denied(st, payload):
-                        open_.append("%s by %s as %s (HTTP %s)" % (qualified, creator, role, st))
+                        open_.append("%s by %s as %s (HTTP %s, ran as %s, has_function_privilege %s; %s)"
+                                     % (qualified, creator, role, st, ran_as, held, note))
             finally:
                 psql("DROP FUNCTION IF EXISTS %s(); NOTIFY pgrst, 'reload schema'" % qualified)
-    return checked, open_
+    return checked, open_, details
 
 
 def _provider_key_function(t, other):
@@ -804,7 +825,7 @@ def proof_surface(results, tenants):
             if not _rpc_denied(st, payload) and st != 404:
                 reachable.append("%s as %s (HTTP %s)" % (name, role, st))
     creators = _function_creators()
-    later_checked, later_open = _functions_made_later(roles, creators)
+    later_checked, later_open, later_details = _functions_made_later(roles, creators)
     key_function = _provider_key_function(t, other)
     leaked = []
     for table in ("admin_audit_logs", "notification_settings", "org_monthly_usage", "webhooks"):
@@ -831,7 +852,8 @@ def proof_surface(results, tenants):
     results["surface"] = {"ok": not reachable and not leaked and not without_rls and not open_policies and bool(tables_total)
                                 and bool(later_checked) and not later_open and key_function["ok"],
                           "functions_probed": len(funcs), "callable_by_browser_roles": reachable,
-                          "functions_made_later": {"roles": creators, "checked": later_checked, "callable_by_browser_roles": later_open},
+                          "functions_made_later": {"roles": creators, "checked": later_checked, "callable_by_browser_roles": later_open,
+                                                   "details": later_details},
                           "provider_key_function": key_function,
                           "table_exposure": sorted(set(leaked)), "tables": int(tables_total[0]) if tables_total else None,
                           "tables_without_rls": without_rls, "policies_open_to_browser_roles": open_policies}
