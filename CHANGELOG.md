@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [1.1.10] - 2026-12-28
 
 The production stack of `DEPLOY.md` step 5 (`docker-compose.prod.yml`) comes up. In no release from 1.0.0 to 1.1.9 did it.
 
@@ -11,6 +11,9 @@ The production stack of `DEPLOY.md` step 5 (`docker-compose.prod.yml`) comes up.
 
 ### Added
 - CI brings the production stack up from a clean clone, as `DEPLOY.md` says, and starts the engine's image with no sources mounted over it, after seeing an image without `core/` fail.
+
+### Changed
+- The pinned `python:3.12.16-slim` image, the base of the engine's image and of the proofs' fake provider, moved to the digest the tag points at now (`sha256:df5f432edede`).
 
 ### Upgrading
 - `DEPLOY.md` says that the production file has no database and serves a hosted Supabase. Read its steps 3 and 5 again: both `.env` files need more than before.
