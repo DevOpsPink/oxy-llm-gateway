@@ -45,6 +45,9 @@ COPY --chown=app:app packages/engine/routes ./routes
 COPY --chown=app:app packages/engine/middleware ./middleware
 COPY --chown=app:app packages/engine/providers ./providers
 COPY --chown=app:app packages/engine/workers ./workers
+COPY --chown=app:app packages/engine/core ./core
+COPY --chown=app:app packages/engine/integrations ./integrations
+COPY --chown=app:app packages/engine/templates ./templates
 
 # CRITICAL SECURITY FIX: Switch to non-root user BEFORE CMD execution
 # This ensures the application runs without root privileges

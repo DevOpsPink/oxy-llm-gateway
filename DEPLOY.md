@@ -65,7 +65,7 @@ Edit `.env` with production values — see [the env vars reference](#environment
 ```env
 ENVIRONMENT=production
 SECRET_KEY=<generate with: openssl rand -hex 32>
-REDIS_PASSWORD=<generate with: openssl rand -base64 32>
+REDIS_PASSWORD=<generate with: openssl rand -hex 32>
 SUPABASE_JWT_SECRET=<generate with: openssl rand -hex 32>
 SUPABASE_VAULT_KEY=<generate with: openssl rand -base64 32>
 # The engine answers only these names and origins: with the file's defaults it refuses your domain
@@ -182,7 +182,7 @@ SUPABASE_URL=              # https://<project>.supabase.co or http://nginx-postg
 SUPABASE_SERVICE_KEY=      # service-role JWT
 SUPABASE_JWT_SECRET=       # must match between engine, PostgREST, and GoTrue
 REDIS_URL=                 # redis://:<password>@redis:6379/0
-REDIS_PASSWORD=            # openssl rand -base64 32
+REDIS_PASSWORD=            # openssl rand -hex 32 (it goes into a URL, so no '/')
 ```
 
 ### Required for self-hosted Postgres (Pattern A)
