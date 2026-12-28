@@ -1198,7 +1198,7 @@ def _tool_log_run(t, canary):
              "FROM tool_call_logs x WHERE organization_id = '%s'" % (canary, t.org))
     for _ in range(30):  # rows are written in the background
         rows, with_content, with_canary, row_statuses = psql(query)[0].split("|")
-        if int(rows) >= 3:
+        if int(rows) >= 4:  # model, served, decision, refused
             break
         time.sleep(1)
     kept = psql("SELECT count(*) FROM tool_approvals WHERE organization_id = '%s' AND position('%s' in parameters::text) > 0"
@@ -1224,7 +1224,8 @@ def proof_toollog(results, tenants):
         psql("UPDATE organizations SET privacy_mode = '%s' WHERE id = '%s'" % (mode, t.org))
         settings[mode] = _tool_log_run(t, "canary-" + uuid.uuid4().hex)
     wanted = {"model": 200, "stream": 200, "served": 200, "held": 202, "decision": 200, "refused": 410}
-    ok = all(r["statuses"] == wanted and {"blocked", "success", "threat_detected"} <= set(r["row_statuses"])
+    # One row each for the model's tool call, the served call, the approval and the refused call.
+    ok = all(r["statuses"] == wanted and r["row_statuses"] == ["blocked", "success", "success", "threat_detected"]
              and r["rows_with_content"] == 0 and r["rows_with_the_canary"] == 0
              and r["canary_came_back_to_the_caller"] and r["approval_requests_keeping_the_arguments"] == 1
              for r in settings.values())

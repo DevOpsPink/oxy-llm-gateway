@@ -51,7 +51,7 @@ _gemini = []
 _hits = []
 QUIET = ("/_stats", "/_requests", "/_gemini", "/_hits", "/_reset", "/", "/health", "/v1/models")
 GEMINI = re.compile(r"^/v1beta/models/[^/:?]+:(generateContent|streamGenerateContent)$")
-TOOL = re.compile(r"\[tool:([^\]]+)\]")
+TOOL = re.compile(r"\[tool:([^\[\]]{1,200})\]")  # bounded: a prompt is the caller's text
 TOOL_KEY = "sk-" + "a" * 48
 
 

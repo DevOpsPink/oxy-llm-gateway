@@ -1319,7 +1319,7 @@ async def log_tool_call(
             error_message=error_message,
         )
     except Exception as e:
-        log.error("log_tool_call_failed", tool_name=tool_name, error=str(e)[:200])
+        log_error_safe(log, "log_tool_call_failed", e, tool_name=tool_name)
 
 
 def maybe_handle_gateway_healthcheck(model: str, messages: list[dict], provider_kwargs: dict):

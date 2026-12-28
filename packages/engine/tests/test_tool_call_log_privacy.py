@@ -125,8 +125,17 @@ async def test_an_approval_decisions_row(db, action):
     await bt()
     [row] = _rows(db)
     assert CANARY not in json.dumps(row)
+    # The fake database takes any status; Postgres takes only those the table's CHECK names.
+    assert row["status"] in _allowed_statuses()
+    assert (row["status"], row["was_blocked"]) == (("success", False) if action == "approve" else ("blocked", True))
     # The approval request itself keeps the arguments: a person has to read them to decide.
     assert db.rows["tool_approvals"][0]["parameters"] == {"q": CANARY}
+
+
+def _allowed_statuses():
+    schema = (Path(__file__).resolve().parents[3] / "db" / "schema.sql").read_text()
+    table = schema.split("CREATE TABLE IF NOT EXISTS tool_call_logs (", 1)[1].split("\n);", 1)[0]
+    return set(re.findall(r"'(\w+)'", table.split("CHECK (status IN (", 1)[1].split("))", 1)[0]))
 
 
 # ----------------------------------------------------------------------------- the gateway

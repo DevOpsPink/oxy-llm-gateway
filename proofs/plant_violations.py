@@ -314,8 +314,8 @@ PLANTS = {
     },
     "toollog_decision": {
         "proof": "toollog", "run": "toollog",
-        "edits": [("routes/mcp.py", "    # Log audit event\n",
-                   "    " + _raw_row('approval.get("parameters")') + "    # Log audit event\n")],
+        "edits": [("routes/mcp.py", "    approved = action.action == \"approve\"\n",
+                   "    " + _raw_row('approval.get("parameters")') + "    approved = action.action == \"approve\"\n")],
     },
     "tenancy": {
         "proof": "tenancy", "run": "tenancy",
