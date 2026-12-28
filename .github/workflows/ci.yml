@@ -226,6 +226,7 @@ jobs:
       - name: Logs
         if: failure()
         run: |
+          sudo ss -H -ltnup 'sport = :443 or sport = :80'
           docker compose -f docker-compose.prod.yml ps -a
           docker compose -f docker-compose.prod.yml logs --no-color --tail 100
 
