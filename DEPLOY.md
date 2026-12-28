@@ -13,6 +13,8 @@ This document covers running Oxy in production: two deployment patterns, TLS, se
 
 Pattern A is what `docker-compose.yml` configures by default. Pattern B drops the four Supabase-equivalent containers and points `SUPABASE_URL` at your hosted project.
 
+The production file, `docker-compose.prod.yml`, has no database in it: it is for Pattern B. Pattern A runs from `docker-compose.yml`, which is written for local use (no TLS proxy, development defaults): harden it yourself before you expose it.
+
 ## 1. Provision a VPS
 
 Any modern Linux VPS works. Tested combinations:
@@ -239,7 +241,7 @@ GOTRUE_SMTP_ADMIN_EMAIL=
 
 **"Cannot connect to Docker daemon"** — `systemctl start docker`. If on a fresh VPS, log out and back in after adding your user to the docker group.
 
-**"Database migration failed"** in the engine logs — for Pattern A this usually means a partial init left the volume in an inconsistent state. Wipe and retry: `docker compose -f docker-compose.prod.yml down -v && docker compose -f docker-compose.prod.yml up -d`. **This destroys data.**
+**"Database migration failed"** in the engine logs — for Pattern A this usually means a partial init left the volume in an inconsistent state. Wipe and retry: `docker compose down -v && docker compose up -d`. **This destroys data.**
 
 **Caddy can't get certificates** — check that ports 80/443 are open on the VPS firewall (`ufw allow 80,443/tcp`), that DNS A records point at the right IP, and that Cloudflare is in Full (strict) mode. Caddy logs (`docker compose -f docker-compose.prod.yml logs caddy`) show ACME details.
 
@@ -265,7 +267,7 @@ Schema changes ship in `db/schema.sql`. For Pattern B (hosted Supabase) re-apply
 Pattern A:
 
 ```bash
-docker compose -f docker-compose.prod.yml exec postgres \
+docker compose exec postgres \
   pg_dump -U postgres -d oxy -F c -f /var/lib/postgresql/data/backup-$(date +%F).dump
 
 # Copy to offsite storage
