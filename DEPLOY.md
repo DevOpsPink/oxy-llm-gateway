@@ -110,10 +110,28 @@ The repository ships a production compose file with TLS via Caddy, hardened secu
 cd /opt/oxy
 git pull origin main
 
-# Set your domain for Caddy's automatic Let's Encrypt
-echo "DOMAIN=yourcompany.com" >> .env
+nano .env   # in /opt/oxy, next to docker-compose.prod.yml
+```
 
-docker compose -f docker-compose.prod.yml up -d
+Compose fills `docker-compose.prod.yml` from this root `.env`, not from `packages/engine/.env`:
+
+```env
+# Caddy's automatic Let's Encrypt
+DOMAIN=yourcompany.com
+
+# The same password as in packages/engine/.env: Redis does not start without it
+REDIS_PASSWORD=<the value from step 3>
+GRAFANA_PASSWORD=<a password of its own>
+
+# The dashboard is built with these: a change takes another `up -d --build`
+NEXT_PUBLIC_SUPABASE_URL=https://<project>.supabase.co
+NEXT_PUBLIC_SUPABASE_ANON_KEY=<anon key>
+NEXT_PUBLIC_API_URL=https://yourcompany.com
+NEXT_PUBLIC_SITE_URL=https://yourcompany.com
+```
+
+```bash
+docker compose -f docker-compose.prod.yml up -d --build
 docker compose -f docker-compose.prod.yml logs -f
 ```
 
@@ -231,8 +249,10 @@ GOTRUE_SMTP_ADMIN_EMAIL=
 cd /opt/oxy
 git pull origin main
 docker compose -f docker-compose.prod.yml pull
-docker compose -f docker-compose.prod.yml up -d --remove-orphans
+docker compose -f docker-compose.prod.yml up -d --build --remove-orphans
 ```
+
+`--build` matters: the engine's and the dashboard's images are built from the checkout, and without it Compose starts the ones built before, so an upgrade's fixes do not arrive.
 
 Schema changes ship in `db/schema.sql`. For Pattern B (hosted Supabase) re-apply via the dashboard SQL editor or `psql -f db/schema.sql`. For Pattern A the schema only re-applies on a fresh volume; for in-place updates use a migration tool or apply incremental SQL manually. A release that changes the database ships the SQL as `db/upgrade-<version>.sql`, with its steps in the CHANGELOG.
 
