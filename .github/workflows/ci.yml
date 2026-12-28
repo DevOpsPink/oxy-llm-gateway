@@ -109,37 +109,52 @@ jobs:
   # DEPLOY.md, step 5, runs the dashboard from Dockerfile.ui's production stage.
   # Up to 1.1.8 that image was built without it, and the build said nothing, so
   # this job builds and starts it the way the step does and asks it for a page.
-  ui-image:
-    name: UI production image serves the sign-in page
+  deploy:
+    name: The production stack, as DEPLOY.md brings it up
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: The settings DEPLOY.md asks for, with placeholders
+      # The env blocks of DEPLOY.md, taken from the document itself, with its
+      # placeholders filled: a variable the document forgets fails this job.
+      - name: Both .env files, from DEPLOY.md steps 3 and 5
         run: |
+          secret="$(openssl rand -hex 32)"
+          fill() {
+            sed -e 's#yourcompany\.com#localhost#g' \
+                -e "s#<generate with: [^>]*>#$secret#" -e "s#<the value from step 3>#$secret#" \
+                -e 's#<a password of its own>#ci-grafana-placeholder#' \
+                -e 's#https://<project>\.supabase\.co#http://172.20.0.1:54321#' \
+                -e 's#<service_role key from Supabase dashboard>#ci-service-role-canary#' \
+                -e 's#<anon key>#ci-build-placeholder#'
+          }
           cp packages/engine/ENV.example packages/engine/.env
-          cat > .env <<'EOF'
-          DOMAIN=localhost
-          REDIS_PASSWORD=ci-placeholder
-          GRAFANA_PASSWORD=ci-placeholder
-          NEXT_PUBLIC_SUPABASE_URL=http://localhost:8080
-          NEXT_PUBLIC_SUPABASE_ANON_KEY=ci-build-placeholder
-          NEXT_PUBLIC_API_URL=https://localhost
-          NEXT_PUBLIC_SITE_URL=https://localhost
-          EOF
+          awk '/^## 3\. /{s=1} /^For Pattern A/{exit} s && /^```env$/{on=1; next} on && /^```$/{on=0; next} on' DEPLOY.md | fill >> packages/engine/.env
+          awk '/^Compose fills `docker-compose.prod.yml`/{s=1} s && /^```env$/{on=1; next} on && /^```$/{exit} on' DEPLOY.md | fill > .env
+          grep -q '^SUPABASE_SERVICE_KEY=ci-service-role-canary$' packages/engine/.env
+          grep -q '^DOMAIN=localhost$' .env
+          if grep -E '^[A-Z_]+=.*<' .env packages/engine/.env; then
+            echo "FAIL: a placeholder of DEPLOY.md is not filled"; exit 1
+          fi
 
-      - name: Build and start Redis, the dashboard and the proxy
+      # The stack runs no database. A plain web server on the runner stands in
+      # for the hosted Supabase: it answers, which is all the health check asks.
+      - name: A stand-in for the hosted Supabase
         run: |
-          docker compose -f docker-compose.prod.yml build ui
-          docker compose -f docker-compose.prod.yml up -d --wait --wait-timeout 60 redis
-          docker compose -f docker-compose.prod.yml up -d --no-deps --wait --wait-timeout 180 ui
-          docker compose -f docker-compose.prod.yml up -d --no-deps caddy
+          mkdir "$RUNNER_TEMP/stand-in"
+          nohup python3 -m http.server 54321 --directory "$RUNNER_TEMP/stand-in" > "$RUNNER_TEMP/stand-in.log" 2>&1 &
 
-      - name: The sign-in page answers 200, from the image and through Caddy
+      - name: The Caddyfile is one Caddy accepts
+        run: docker compose -f docker-compose.prod.yml run --rm --no-deps -T caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+
+      - name: DEPLOY.md, step 5
+        run: docker compose -f docker-compose.prod.yml up -d --build
+
+      - name: The dashboard and the API answer under the domain
         run: |
           # On localhost Caddy signs with a CA of its own: trust that one.
           ca="$RUNNER_TEMP/caddy-root.crt"
@@ -147,18 +162,42 @@ jobs:
             docker compose -f docker-compose.prod.yml cp caddy:/data/caddy/pki/authorities/local/root.crt "$ca" && break
             sleep 2
           done
-          for url in http://127.0.0.1:3000/login https://localhost/login; do
-            code=$(curl -s --cacert "$ca" --retry 20 --retry-delay 3 --retry-all-errors -o /dev/null -w '%{http_code}' "$url") || true
+          get() { curl -s --cacert "$ca" --retry 20 --retry-delay 3 --retry-all-errors -o "$RUNNER_TEMP/body" -w "$2" "$1"; }
+          for url in http://127.0.0.1:3000/login https://localhost/login https://localhost/health; do
+            code=$(get "$url" '%{http_code}') || true
             echo "$url $code"
             test "$code" = 200
           done
+          jq -e '.status == "healthy"' "$RUNNER_TEMP/body" > /dev/null
+          # Engine routes outside /v1 and /management reach the engine, not the dashboard.
+          for path in /billing/subscription-status /auth/sso/status/ci /organizations; do
+            kind=$(get "https://localhost$path" '%{content_type}') || true
+            echo "$path $kind"
+            test "$kind" = application/json
+          done
 
-      - name: The settings reached the pages the browser gets
-        run: docker compose -f docker-compose.prod.yml exec -T ui grep -rqF ci-build-placeholder .next/static
+      - name: Every worker reaches the database from its network
+        run: |
+          for worker in logs budget webhook-retry cost-anomaly intelligence anomaly; do
+            docker compose -f docker-compose.prod.yml run --rm --no-deps -T "worker-$worker" \
+              python -c "import os, httpx; httpx.get(os.environ['SUPABASE_URL'] + '/rest/v1/', timeout=5)"
+            echo "worker-$worker reaches it"
+          done
+
+      - name: The browser's settings are in the dashboard's image, the service_role key is not
+        run: |
+          docker compose -f docker-compose.prod.yml exec -T ui grep -rqF ci-build-placeholder .next/static
+          found=0
+          docker run --rm --entrypoint grep oxy-ui:latest -rqF ci-service-role-canary /app || found=$?
+          if [ "$found" != 1 ]; then echo "FAIL: grep for the service_role key ended with $found, not 1 (not found)"; exit 1; fi
+          history="$(docker history --no-trunc --format '{{.CreatedBy}}' oxy-ui:latest)"
+          if [[ "$history" == *ci-service-role-canary* ]]; then echo "FAIL: the service_role key is in the image's history"; exit 1; fi
 
       - name: Logs
         if: failure()
-        run: docker compose -f docker-compose.prod.yml logs redis ui caddy
+        run: |
+          docker compose -f docker-compose.prod.yml ps -a
+          docker compose -f docker-compose.prod.yml logs --no-color --tail 100
 
   stack:
     name: docker compose up, end to end
