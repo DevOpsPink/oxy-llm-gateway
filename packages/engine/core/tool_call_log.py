@@ -28,3 +28,24 @@ async def write_tool_call_log(
         **columns,
         **tool_call_columns(privacy_mode, parameters, result, redact),
     }).execute()
+
+
+def kept_parameters(privacy_mode: Optional[str], parameters: Any, redact: Callable[[str], str]) -> Any:
+    """What a row may keep of a call's arguments, for the one row the database writes itself:
+    the row of an approved call, written with the release (fn_claim_tool_approval)."""
+    return tool_call_columns(privacy_mode, parameters, None, redact)["input_parameters"]
+
+
+async def finish_tool_call_log(
+    log_id: str,
+    *,
+    privacy_mode: Optional[str],
+    result: Any,
+    redact: Callable[[str], str],
+    **columns: Any,
+) -> None:
+    """The outcome of the call a row was written for before it was sent."""
+    await resources.supabase.table("tool_call_logs").update({
+        **columns,
+        "output_result": tool_call_columns(privacy_mode, None, result, redact)["output_result"],
+    }).eq("id", log_id).execute()

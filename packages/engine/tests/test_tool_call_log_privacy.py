@@ -7,6 +7,7 @@ redacted. Every test plants a canary in an argument or a result and reads every 
 import json
 import re
 import secrets
+import uuid
 from pathlib import Path
 
 import httpx
@@ -16,7 +17,7 @@ from fastapi import BackgroundTasks
 from core import resources
 from core.privacy_logging import tool_call_columns
 from routes import mcp
-from tests.test_mcp_access import (AUTH, ORG, SESSION, AGENT, Answer, ToolServer, db, refused,  # noqa: F401
+from tests.test_mcp_access import (AUTH, ORG, SESSION, AGENT, USER, Answer, ToolServer, db, refused,  # noqa: F401
                                    session_row, tool)
 from tests.test_provider_error_path import MODEL, gateway  # noqa: F401
 
@@ -114,28 +115,13 @@ async def test_a_refused_calls_row(db, monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("action", ["approve", "reject"])
-async def test_an_approval_decisions_row(db, action):
-    db.rows["tool_approvals"] = [{
-        "id": "approval-1", "organization_id": ORG, "tool_id": "tool-own", "tool_name": "delete_index",
-        "agent_session_id": SESSION, "status": "pending", "expires_at": "2999-01-01T00:00:00+00:00",
-        "parameters": {"q": CANARY}}]
-    bt = BackgroundTasks()
-    await mcp.process_approval("approval-1", mcp.ApprovalAction(action=action, reason="about " + CANARY),
-                               bt, auth=AUTH)
-    await bt()
-    [row] = _rows(db)
-    assert CANARY not in json.dumps(row)
-    # The fake database takes any status; Postgres takes only those the table's CHECK names.
-    assert row["status"] in _allowed_statuses()
-    assert (row["status"], row["was_blocked"]) == (("success", False) if action == "approve" else ("blocked", True))
-    # The approval request itself keeps the arguments: a person has to read them to decide.
-    assert db.rows["tool_approvals"][0]["parameters"] == {"q": CANARY}
-
-
-def _allowed_statuses():
-    schema = (Path(__file__).resolve().parents[3] / "db" / "schema.sql").read_text()
-    table = schema.split("CREATE TABLE IF NOT EXISTS tool_call_logs (", 1)[1].split("\n);", 1)[0]
-    return set(re.findall(r"'(\w+)'", table.split("CHECK (status IN (", 1)[1].split("))", 1)[0]))
+async def test_a_decision_is_not_a_tool_call(db, action):
+    """An approval runs nothing: a row of tool_call_logs means a call was sent or refused."""
+    db.answers["fn_decide_tool_approval"] = {
+        "outcome": "decided", "status": "approved" if action == "approve" else "rejected", "tool_name": "delete_index"}
+    await mcp.process_approval(str(uuid.uuid4()), mcp.ApprovalAction(action=action, reason="about " + CANARY),
+                               user_id=USER)
+    assert _rows(db) == []
 
 
 # ----------------------------------------------------------------------------- the gateway
