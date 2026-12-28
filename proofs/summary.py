@@ -55,6 +55,13 @@ def rows(r, plants):
         rows.append(("mcp", "MCP servers", "%s addresses inside the stack refused at registration (%s answered 400), a stored one refused at the call (HTTP %s); %s requests reached inside; the operator's named server registered and called (HTTP %s, %s)"
                      % (len(refused), sum(1 for v in refused.values() if v.get("status") == 400), m.get("stored_url_call_status"),
                         len(m.get("reached_inside") or []), (m.get("allowed") or {}).get("status"), m.get("allowed_call_status")), m["ok"]))
+    if "mcpaccess" in r:
+        x = r["mcpaccess"]
+        refused, served = x.get("refused_calls") or {}, x.get("served_calls") or {}
+        rows.append(("mcpaccess", "MCP tool access", "%s calls that must not run a tool: %s answered as expected, %s reached one; %s calls that must run: %s ran"
+                     % (len(refused), sum(1 for v in refused.values() if v.get("status") == v.get("expected")),
+                        sum(1 for v in refused.values() if v.get("reached_tool")), len(served),
+                        sum(1 for v in served.values() if v.get("status") == 200 and v.get("reached_tool"))), x["ok"]))
     if "tenancy" in r:
         t = r["tenancy"]
         rows.append(("tenancy", "Tenancy", "%s requests with another tenant's agent and session ids: %s refused, %s reached the provider"
