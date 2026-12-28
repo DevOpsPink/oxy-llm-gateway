@@ -5,7 +5,9 @@ keep neither; `debug_full` with the operator's `OXY_DEBUG_FULL_LOGS` keeps them,
 redacted. Every test plants a canary in an argument or a result and reads every row that was written.
 """
 import json
+import re
 import secrets
+from pathlib import Path
 
 import httpx
 import pytest
@@ -228,3 +230,15 @@ def test_a_streamed_tool_call_is_not_written_down(gateway, monkeypatch, mode):
     recorded = json.dumps([written, [{k: v for k, v in r.items() if k not in ("prompt_text", "response_text")}
                                      for r in served.rows]], default=str)
     assert CANARY not in recorded and API_KEY not in recorded
+
+
+# ----------------------------------------------------------------------------- one writer
+ENGINE = Path(__file__).resolve().parent.parent
+WRITE = re.compile(r"""["']tool_call_logs["']\s*\)[\s\\]*\.\s*(insert|upsert|update)|rest/v1/tool_call_logs""")
+
+
+def test_only_one_module_writes_the_table():
+    """A route that wrote tool_call_logs itself would skip the privacy mode."""
+    writers = sorted(p.relative_to(ENGINE).as_posix() for p in ENGINE.rglob("*.py")
+                     if not {"tests", ".venv", "venv"} & set(p.relative_to(ENGINE).parts) and WRITE.search(p.read_text()))
+    assert writers == ["core/tool_call_log.py"]

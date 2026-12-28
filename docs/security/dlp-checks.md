@@ -18,7 +18,11 @@ Email addresses are not checked, and neither is a short placeholder such as `sk-
 
 ## Where checks run
 - Pre-provider in `/v1/chat/completions` request path.
-- Tool call arguments in a non-streaming answer are scanned for secrets. What the audit log keeps of them follows the privacy mode: see `docs/security/privacy-modes.md`.
+- In a non-streaming answer, the arguments of the model's tool calls (first choice) are scanned; a secret found there is redacted in the answer.
+- A streamed answer is not checked before it reaches the caller. Its text is scanned after it has been sent, and a finding is only recorded; the arguments of its tool calls are not scanned at all.
+- MCP calls (`/v1/mcp/invoke`): parameters are scanned, and a secret in them blocks a high-risk or critical tool; a secret in a tool's output is redacted before it is returned.
+
+What the audit log keeps of arguments and results follows the privacy mode, not these checks: see `docs/security/privacy-modes.md`.
 
 ## Modes
 - `off`: skip DLP scanning.

@@ -34,7 +34,7 @@ import structlog
 from core import SUPABASE_KEY
 from core import log, resources, SUPABASE_URL, DLP_PATTERNS
 from dependencies import get_supabase_headers, load_org_privacy_mode, require_org_admin
-from core.privacy_logging import tool_call_columns
+from core.tool_call_log import write_tool_call_log
 from core.control import ControlUnavailable, canonical_uuid, check_execution_allowed
 from core.outbound_url import OutboundURLRefused, check_outbound_url, joined
 from core.notify_channels import SLACK_PREFIX
@@ -282,25 +282,26 @@ async def log_tool_call(
     status: str = "success",
     error_message: Optional[str] = None
 ):
-    """Log tool call for audit trail. The arguments and the result follow the
-    organization's privacy mode (core/privacy_logging.tool_call_columns)."""
+    """Log tool call for audit trail (core/tool_call_log)."""
     try:
-        await resources.supabase.table("tool_call_logs").insert({
-            "organization_id": organization_id,
-            "agent_session_id": session_id,
-            "tool_name": tool_name,
-            "tool_id": tool_id,
-            **tool_call_columns(await load_org_privacy_mode(organization_id), input_parameters,
-                                output_result if not was_redacted else {"redacted": True}, redact_secrets),
-            "threat_detected": threat_detected,
-            "threat_type": threat_type,
-            "was_blocked": was_blocked,
-            "was_redacted": was_redacted,
-            "duration_ms": duration_ms,
-            "status": status,
-            "error_message": error_message,
-            "completed_at": "now()" if status != "pending" else None
-        }).execute()
+        await write_tool_call_log(
+            privacy_mode=await load_org_privacy_mode(organization_id),
+            parameters=input_parameters,
+            result=output_result if not was_redacted else {"redacted": True},
+            redact=redact_secrets,
+            organization_id=organization_id,
+            agent_session_id=session_id,
+            tool_name=tool_name,
+            tool_id=tool_id,
+            threat_detected=threat_detected,
+            threat_type=threat_type,
+            was_blocked=was_blocked,
+            was_redacted=was_redacted,
+            duration_ms=duration_ms,
+            status=status,
+            error_message=error_message,
+            completed_at="now()" if status != "pending" else None,
+        )
     except Exception as e:
         log.error("log_tool_call_failed", tool_name=tool_name, error=str(e)[:200])
 

@@ -8,9 +8,14 @@ Oxy supports configurable logging modes to control what is stored. Defaults are 
 - **debug_full**: May log prompts/responses for troubleshooting. Requires `OXY_DEBUG_FULL_LOGS` enabled and explicit privacy_mode=debug_full; use only in non-sensitive contexts.
 
 ## Tool calls in the audit log
-A tool call's arguments and result are the caller's content, as a prompt is. `tool_call_logs` records the tool's name, the status, the threat found and the timing in every mode, and the arguments and result only in `debug_full` with `OXY_DEBUG_FULL_LOGS` enabled, with detected secrets redacted. This holds for the gateway and for the MCP routes; a streamed answer writes no row. `tests/test_tool_call_log_privacy.py` plants a canary in an argument and in a result and reads every row written.
+A tool call's arguments and result are the caller's content, as a prompt is. `tool_call_logs` records the tool's name, the status, the threat found, the timing and the gateway's own message about a refusal or a failure in every mode, and the arguments and result only in `debug_full` with `OXY_DEBUG_FULL_LOGS` enabled, with detected secrets redacted. This holds for the gateway and for the MCP routes, which write the table through one function; a streamed answer writes no row. `tests/test_tool_call_log_privacy.py` plants a canary in an argument and in a result and reads every row written, and the `toollog` proof (`proofs/run_proofs.py`) does the same on a running stack.
 
-An approval request (`tool_approvals`) keeps the call's arguments in every mode: the person who decides has to read them.
+### What is kept in every mode
+Two places keep content of a run whatever the mode, because they are there to be read back:
+- An approval request (`tool_approvals.parameters`) keeps the call's arguments as they were sent, secrets included: the person who decides has to read them. It stays after the decision and after the request expires.
+- An agent session keeps what your own code writes on it: `name`, `initial_context` and `metadata` when the session is opened, `final_output` when it is completed. They are your record of the run; the gateway copies no traffic into them.
+
+Put nothing into them that the mode is meant to keep out of your database.
 
 ## Provider and database errors in the engine's log
 When a provider answers a request with an error, the engine's log line carries the HTTP status and a redacted message. The body of the answer is the provider's own free text and can echo part of the request, so it is logged only in `debug_full` with `OXY_DEBUG_FULL_LOGS` enabled, and then without the provider's key. In `zero_prompt_logging` and `metadata_only` the body is not logged. This holds for the Anthropic, OpenAI and Google adapters and for the request path that catches their errors; `tests/test_provider_error_bodies_privacy.py` plants a canary in the body of each and fails if it reaches a log line.

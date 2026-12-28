@@ -78,7 +78,8 @@ from dependencies import (
 from security_utils import log_error_safe, provider_error_log_fields
 from providers import provider_registry, ProviderHTTPError, PricingEngine
 from core.costs import calculate_cost, record_request
-from core.privacy_logging import DEFAULT_MODE, tool_call_columns
+from core.privacy_logging import DEFAULT_MODE
+from core.tool_call_log import write_tool_call_log
 import re  # For DLP regex scanning
 from routes.usage import get_org_monthly_usage, increment_org_monthly_usage, current_month_slug
 
@@ -1297,25 +1298,26 @@ async def log_tool_call(
     - Compliance
     - Usage analytics
 
-    The arguments and the result follow the privacy mode
-    (core/privacy_logging.tool_call_columns).
+    The arguments and the result follow the privacy mode (core/tool_call_log).
     """
     try:
-        await resources.supabase.table("tool_call_logs").insert({
-            "organization_id": organization_id,
-            "agent_session_id": session_id,
-            "tool_name": tool_name,
-            "tool_id": tool_id,
-            **tool_call_columns(privacy_mode or await _load_org_privacy_mode(organization_id), input_parameters,
-                                output_result if not was_redacted else {"redacted": True}, redact_secrets),
-            "threat_detected": threat_detected,
-            "threat_type": threat_type,
-            "was_blocked": was_blocked,
-            "was_redacted": was_redacted,
-            "duration_ms": duration_ms,
-            "status": status,
-            "error_message": error_message
-        }).execute()
+        await write_tool_call_log(
+            privacy_mode=privacy_mode or await _load_org_privacy_mode(organization_id),
+            parameters=input_parameters,
+            result=output_result if not was_redacted else {"redacted": True},
+            redact=redact_secrets,
+            organization_id=organization_id,
+            agent_session_id=session_id,
+            tool_name=tool_name,
+            tool_id=tool_id,
+            threat_detected=threat_detected,
+            threat_type=threat_type,
+            was_blocked=was_blocked,
+            was_redacted=was_redacted,
+            duration_ms=duration_ms,
+            status=status,
+            error_message=error_message,
+        )
     except Exception as e:
         log.error("log_tool_call_failed", tool_name=tool_name, error=str(e)[:200])
 

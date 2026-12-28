@@ -2,21 +2,32 @@
 
 ## [1.1.9] - 2026-12-28
 
-A privacy fix in the audit log of tool calls, and a production stack that starts the dashboard. Upgrade recommended.
+A privacy fix in the audit log of tool calls. Upgrade recommended, and check the rows earlier releases wrote (Upgrading).
 
 ### Security
-- The audit log of tool calls (`tool_call_logs`) follows the organization's privacy mode, in the gateway and in the MCP routes: a call's arguments and result are kept only in `debug_full` with `OXY_DEBUG_FULL_LOGS` enabled, with detected secrets redacted. Approval requests keep the arguments for the person who decides.
+- The audit log of tool calls (`tool_call_logs`) follows the organization's privacy mode, in the gateway and in the MCP routes: a call's arguments and result are kept only in `debug_full` with `OXY_DEBUG_FULL_LOGS` enabled, with detected secrets redacted. Up to 1.1.8 they were written in every mode: the arguments of MCP calls and of model tool calls in which a secret was found, as they were sent, secrets included, and the results of MCP calls.
+- Two places keep content in every mode, on purpose, and `SECURITY.md` now says so: an approval request (`tool_approvals.parameters`), for the person who decides, and what your own code writes on an agent session (`initial_context`, `metadata`, `final_output`).
+- `docs/security/dlp-checks.md` now says what is not scanned: a streamed answer is not checked before it reaches the caller, and the arguments of its tool calls are not scanned at all.
 
-### Fixed
-- Following `DEPLOY.md`, step 5, brings up the dashboard: the image is built with the interface and its settings and starts on a read-only filesystem, and Redis gets its password (#81).
+### Added
+- The `toollog` proof: a canary sent through every way a tool call is written down, in each privacy mode, with six planted violations.
 
 ### Upgrading
 - A production stack is upgraded with `docker compose -f docker-compose.prod.yml up -d --build`: without `--build` Compose starts the images built before.
-- Rows written by earlier releases keep what they held. To clear the arguments and results of organizations that are not in `debug_full`:
+- Rows written by earlier releases keep what they held: this release deletes and rewrites nothing. With the bundled Postgres (on a hosted Supabase, run the SQL in its SQL editor), count the rows that hold content in organizations that are not in `debug_full`:
 
 ```bash
-docker compose exec -T postgres psql -U postgres -d oxy -v ON_ERROR_STOP=1 -c "UPDATE tool_call_logs SET input_parameters = '{}', output_result = NULL FROM organizations o WHERE o.id = tool_call_logs.organization_id AND o.privacy_mode <> 'debug_full';"
+docker compose exec -T postgres psql -U postgres -d oxy -c "SELECT count(*) FROM tool_call_logs t JOIN organizations o ON o.id = t.organization_id WHERE o.privacy_mode <> 'debug_full' AND (t.input_parameters <> '{}'::jsonb OR t.output_result IS NOT NULL);"
 ```
+
+- To clear them, run this yourself:
+
+```bash
+docker compose exec -T postgres psql -U postgres -d oxy -v ON_ERROR_STOP=1 -c "UPDATE tool_call_logs t SET input_parameters = '{}', output_result = NULL FROM organizations o WHERE o.id = t.organization_id AND o.privacy_mode <> 'debug_full' AND (t.input_parameters <> '{}'::jsonb OR t.output_result IS NOT NULL);"
+```
+
+- If you never turned `OXY_DEBUG_FULL_LOGS` on, nothing should have been kept for any organization: drop `o.privacy_mode <> 'debug_full' AND` from both.
+- If the count is not zero, treat the keys and passwords that passed through tool calls as readable by anyone who can read the database or its backups, and replace them. Backups made before the cleanup still hold the rows.
 
 ## [1.1.8] - 2026-12-28
 
