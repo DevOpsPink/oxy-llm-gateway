@@ -16,7 +16,7 @@ A privacy fix in the audit log of tool calls. Upgrade recommended, and check the
 - Decisions on approval requests now reach the audit log of tool calls: an approval as `success`, with a note that the call has not run, and a rejection as `blocked`. Up to 1.1.8 the database refused these rows. `tool_approvals` has who decided and when (`approved_by`, `approved_at`), for rejections too.
 
 ### Upgrading
-- A production stack is upgraded with `docker compose -f docker-compose.prod.yml up -d --build`: without `--build` Compose starts the images built before.
+- Upgrade with `docker compose up -d --build`: without `--build` Compose starts the images built before. `docker-compose.prod.yml` as shipped does not start, in this release and in the earlier ones: its engine asks for `uvloop`, which the image does not have ([CI run](https://github.com/heyvaldemar/oxy-llm-gateway/actions/runs/52355337810)). The fix is in #81. If you run an adapted copy of that file, it needs `--build` too.
 - Rows written by earlier releases keep what they held: this release deletes and rewrites nothing. The commands below are for the bundled Postgres of `docker-compose.yml`. `docker-compose.prod.yml` runs no database: there, as with any hosted Supabase, paste the SQL between the quotes into the Supabase SQL editor. Count the rows that hold content in organizations that are not in `debug_full`:
 
 ```bash
