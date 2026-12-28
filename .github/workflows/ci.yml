@@ -106,6 +106,60 @@ jobs:
           NEXT_PUBLIC_API_URL: http://localhost:8000
           NEXT_PUBLIC_SITE_URL: http://localhost:3000
 
+  # DEPLOY.md, step 5, runs the dashboard from Dockerfile.ui's production stage.
+  # Up to 1.1.8 that image was built without it, and the build said nothing, so
+  # this job builds and starts it the way the step does and asks it for a page.
+  ui-image:
+    name: UI production image serves the sign-in page
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The settings DEPLOY.md asks for, with placeholders
+        run: |
+          cp packages/engine/ENV.example packages/engine/.env
+          cat > .env <<'EOF'
+          DOMAIN=localhost
+          REDIS_PASSWORD=ci-placeholder
+          GRAFANA_PASSWORD=ci-placeholder
+          NEXT_PUBLIC_SUPABASE_URL=http://localhost:8080
+          NEXT_PUBLIC_SUPABASE_ANON_KEY=ci-build-placeholder
+          NEXT_PUBLIC_API_URL=https://localhost
+          NEXT_PUBLIC_SITE_URL=https://localhost
+          EOF
+
+      - name: Build and start Redis, the dashboard and the proxy
+        run: |
+          docker compose -f docker-compose.prod.yml build ui
+          docker compose -f docker-compose.prod.yml up -d --wait --wait-timeout 60 redis
+          docker compose -f docker-compose.prod.yml up -d --no-deps --wait --wait-timeout 180 ui
+          docker compose -f docker-compose.prod.yml up -d --no-deps caddy
+
+      - name: The sign-in page answers 200, from the image and through Caddy
+        run: |
+          # On localhost Caddy signs with a CA of its own: trust that one.
+          ca="$RUNNER_TEMP/caddy-root.crt"
+          for i in $(seq 1 30); do
+            docker compose -f docker-compose.prod.yml cp caddy:/data/caddy/pki/authorities/local/root.crt "$ca" && break
+            sleep 2
+          done
+          for url in http://127.0.0.1:3000/login https://localhost/login; do
+            code=$(curl -s --cacert "$ca" --retry 20 --retry-delay 3 --retry-all-errors -o /dev/null -w '%{http_code}' "$url") || true
+            echo "$url $code"
+            test "$code" = 200
+          done
+
+      - name: The settings reached the pages the browser gets
+        run: docker compose -f docker-compose.prod.yml exec -T ui grep -rqF ci-build-placeholder .next/static
+
+      - name: Logs
+        if: failure()
+        run: docker compose -f docker-compose.prod.yml logs redis ui caddy
+
   stack:
     name: docker compose up, end to end
     runs-on: ubuntu-latest
