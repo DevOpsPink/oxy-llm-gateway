@@ -35,6 +35,7 @@ from core import SUPABASE_KEY
 from core import log, resources, SUPABASE_URL, DLP_PATTERNS
 from dependencies import get_supabase_headers, load_org_privacy_mode, require_org_admin
 from security_utils import log_error_safe
+from core.audit import log_admin_event
 from core.redaction import WITHHELD, redact_value
 from core.tool_call_log import finish_tool_call_log, kept_parameters, write_tool_call_log
 from core.tool_approval import RequestTooLarge, approval_view, canonical_request, request_body
@@ -413,6 +414,18 @@ async def get_person_from_jwt(request: Request) -> str:
     if not user or not user.get("id") or user.get("role") not in (None, "authenticated"):
         raise HTTPException(status_code=401, detail="Invalid or expired token")
     return user["id"]
+
+
+async def _record_requirement_change(auth: Dict, table: str, row_id: str, after: Optional[bool]) -> None:
+    """Who changed an approval requirement through this API. The database's trigger records
+    every change, but sees only the engine's service key for one made here."""
+    await log_admin_event(
+        organization_id=auth["organization_id"],
+        event_type="approval_requirement_changed",
+        actor_id=auth["user_id"],
+        actor_type="user",
+        metadata={"table": table, "id": row_id, "after": after, "via": "api"},
+    )
 
 
 async def _org_roles(user_id: str) -> Dict[str, str]:
@@ -830,10 +843,13 @@ async def update_mcp_server(
     result = await resources.supabase.table("mcp_servers").update(
         update_dict
     ).eq("id", server_id).eq("organization_id", organization_id).execute()
-    
+
     if not result.data:
         raise HTTPException(status_code=404, detail="MCP server not found")
-    
+
+    if "requires_approval" in update_dict:
+        await _record_requirement_change(auth, "mcp_servers", server_id, update_dict["requires_approval"])
+
     return {"success": True, "server": result.data[0]}
 
 
@@ -852,12 +868,16 @@ async def delete_mcp_server(
     
     # The server must be this organization's before its tools are touched
     # (they used to be deleted by server id alone).
-    owned = await resources.supabase.table("mcp_servers").select("id").eq(
+    owned = await resources.supabase.table("mcp_servers").select("id, requires_approval").eq(
         "id", server_id
     ).eq("organization_id", organization_id).execute()
     if not owned.data:
         raise HTTPException(status_code=404, detail="MCP server not found")
-    
+    held_tools = await resources.supabase.table("tools").select("id").eq(
+        "mcp_server_id", server_id
+    ).eq("requires_approval", True).execute()
+    required_approval = bool(owned.data[0].get("requires_approval") or held_tools.data)
+
     # Delete associated tools first
     await resources.supabase.table("tools").delete().eq(
         "mcp_server_id", server_id
@@ -872,7 +892,9 @@ async def delete_mcp_server(
         raise HTTPException(status_code=404, detail="MCP server not found")
     
     log.info("mcp_server_deleted", server_id=server_id, organization_id=organization_id)
-    
+    if required_approval:
+        await _record_requirement_change(auth, "mcp_servers", server_id, None)
+
     return {"success": True, "deleted_server_id": server_id}
 
 
@@ -1187,13 +1209,14 @@ async def set_tool_permissions(
     await require_org_admin(auth)
 
     # Verify tool belongs to org
-    tool_result = await resources.supabase.table("tools").select("id").eq(
+    tool_result = await resources.supabase.table("tools").select("id, requires_approval").eq(
         "id", tool_id
     ).eq("organization_id", organization_id).single().execute()
-    
+
     if not tool_result.data:
         raise HTTPException(status_code=404, detail="Tool not found")
-    
+    required = bool(tool_result.data.get("requires_approval"))
+
     # Update tool permissions
     result = await resources.supabase.table("tools").update({
         "allowed_roles": permissions.allowed_roles,
@@ -1201,7 +1224,10 @@ async def set_tool_permissions(
         "requires_approval": permissions.requires_approval,
         "max_calls_per_minute": permissions.max_calls_per_minute
     }).eq("id", tool_id).execute()
-    
+
+    if permissions.requires_approval != required:
+        await _record_requirement_change(auth, "tools", tool_id, permissions.requires_approval)
+
     return {"success": True, "tool_id": tool_id}
 
 

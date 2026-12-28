@@ -342,6 +342,29 @@ async def test_a_decision_is_asked_of_the_database_as_the_person(db):
                          {"p_approval_id": APPROVAL, "p_user_id": ADMIN, "p_approve": False, "p_reason": "not today"})]
 
 
+# ------------------------------------------------------------------- who changed a requirement
+@pytest.mark.asyncio
+async def test_a_change_of_a_requirement_names_the_person(db, monkeypatch):
+    recorded = []
+
+    async def record(**event):
+        recorded.append(event)
+
+    monkeypatch.setattr(mcp, "log_admin_event", record)
+    db.rows["tools"] = [tool(requires_approval=True)]
+    keep = mcp.ToolPermission(tool_id="tool-own", requires_approval=True)
+    await mcp.set_tool_permissions("tool-own", keep, auth=AUTH)
+    assert recorded == []
+    drop = mcp.ToolPermission(tool_id="tool-own", requires_approval=False)
+    await mcp.set_tool_permissions("tool-own", drop, auth=AUTH)
+    db.rows["mcp_servers"] = [{"id": "server-1", "organization_id": ORG, "requires_approval": True}]
+    await mcp.update_mcp_server("server-1", mcp.MCPServerUpdate(requires_approval=False), auth=AUTH)
+    db.rows["mcp_servers"][0]["requires_approval"] = True
+    await mcp.delete_mcp_server("server-1", auth=AUTH)
+    assert [(e["actor_id"], e["metadata"]["table"], e["metadata"]["after"]) for e in recorded] == [
+        (USER, "tools", False), (USER, "mcp_servers", False), (USER, "mcp_servers", None)]
+
+
 # ------------------------------------------------------------------------------------ the SQL
 def block(sql, name):
     start, end = f"-- >>> tool approvals: {name}\n", f"-- <<< tool approvals: {name}\n"

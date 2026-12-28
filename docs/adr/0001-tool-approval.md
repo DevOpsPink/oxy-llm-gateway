@@ -22,7 +22,7 @@ A tool marked `requires_approval` answered 202 and recorded a request. Approving
 
 **Audit.** The approval's row keeps who asked, when, the call and its hash, who decided, when, and how it ended. Request, approval and rejection also go to the admin audit log. The tool call log has a row only for a call that was sent or refused: the row of an approved call is written before it is sent, names the person who approved it, and gets the outcome afterwards. A decision writes no row there, so `success` in that log means a call that ran. A session's view (`GET /v1/agents/{agent_id}/sessions/{session_id}`) lists decisions (`approvals`) and calls (`tool_calls`) apart.
 
-**The requirement itself.** A database trigger records every change of an approval requirement, also one made through the REST layer around the engine.
+**The requirement itself.** A database trigger records every change of an approval requirement, also one made through the REST layer around the engine. A change made through the engine's API also names the person: the trigger sees only the engine's service key there.
 
 ## Consequences
 
