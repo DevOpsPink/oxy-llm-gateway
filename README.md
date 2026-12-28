@@ -190,6 +190,7 @@ Oxy speaks the OpenAI API on both sides, so an inference gateway like the second
 | Each organization's requests leave with its own provider key | 80 Gemini requests alternating between two organizations, each with a Google key of its own in the vault, 40 in flight at a time: the recording fake saw 80 with the sender's own key, 0 with the other organization's and 0 with any other. With the key made a setting of the whole process again, as 1.1.1 had it, 25 of the 80 crossed |
 | A provider's failure is audited and costs no budget | 9 requests to a project with a $0.05 budget, three answered by the recording fake with HTTP 500, three with a dropped connection and three with silence: 9 `request_logs` rows with the status `error`, the project's spend counter back at $0.001425 where it was, and the budget then bought all 34 requests it buys, the 35th answered 402. With the row and the refund queued behind the error, as 1.1.3 had it, 0 rows, $0.012825 kept and 25 of the 34 bought |
 | An MCP server is reached only where the operator allows | 4 addresses inside the stack (the fake provider under its own name, 127.0.0.1, the metadata address 169.254.169.254, Redis) refused with 400 at registration; a URL stored before the check refused when its tool was called (502); 0 requests reached inside. The server named in `MCP_ALLOWED_HOSTS` was registered and called (200) |
+| A tool call passes its checks | 13 calls that must not run a tool: 13 answered as expected, 0 reached one; 11 calls that must run: 11 ran. 4 other spellings of a killed session's id in model requests: each answered 410, 0 reached the provider. Not part of the run named below: CI run [52345298337](https://github.com/heyvaldemar/oxy-llm-gateway/actions/runs/52345298337) on 2026-12-28, `main` at `d733142` |
 | One tenant cannot act as another's agent | 25 requests carrying another tenant's agent and session ids: 25 refused with 403, 0 reached the provider, 0 logged against that tenant's agent |
 | A revoked key stops at once | a key used a moment before (so cached) is revoked: 10 of 10 next requests refused with 401, 0 reached the provider |
 | Without Redis, nothing unchecked gets through | Redis paused for 8.2 s: 4 requests against a budget answered 503, 4 in a killed session 410 (decided by Postgres); 0 of the 8 reached the provider. 2 requests needing neither check were served |
@@ -205,7 +206,7 @@ python3 proofs/run_proofs.py
 python3 proofs/plant_violations.py
 ```
 
-Every number in this table comes from one run: CI run [46967155704](https://github.com/heyvaldemar/oxy-llm-gateway/actions/runs/46967155704) (job [Proofs, each shown its planted violation](https://github.com/heyvaldemar/oxy-llm-gateway/actions/runs/46967155704/job/143771223508)) on 2026-12-02, on pull request #54 at `30f988c`, the code of 1.1.4 (the release adds only this table's text), where all thirteen proofs held and all twenty-two planted violations were caught. The stack is the default one, a single engine process on a GitHub-hosted runner. The latest run's numbers, with its run id, are in [`status.json`](https://github.com/heyvaldemar/oxy-llm-gateway/blob/status/status.json); they move a little from run to run (the kill switch's first refusal, the number of requests sent).
+Every number in this table, except in a row that names its own run, comes from one run: CI run [46967155704](https://github.com/heyvaldemar/oxy-llm-gateway/actions/runs/46967155704) (job [Proofs, each shown its planted violation](https://github.com/heyvaldemar/oxy-llm-gateway/actions/runs/46967155704/job/143771223508)) on 2026-12-02, on pull request #54 at `30f988c`, the code of 1.1.4 (the release adds only this table's text), where all thirteen proofs held and all twenty-two planted violations were caught. The stack is the default one, a single engine process on a GitHub-hosted runner. The latest run's numbers, with its run id, are in [`status.json`](https://github.com/heyvaldemar/oxy-llm-gateway/blob/status/status.json); they move a little from run to run (the kill switch's first refusal, the number of requests sent).
 
 ## Scope and honest limitations
 
@@ -223,7 +224,7 @@ Every number in this table comes from one run: CI run [46967155704](https://gith
 - Frontend: Next.js 16 (App Router, Turbopack), TypeScript strict, supabase-js + `@supabase/ssr`, Radix UI primitives, Tailwind
 - Data: Postgres 16, PostgREST 12, GoTrue (Supabase Auth) v2
 - Infra: docker-compose, nginx (path adapter), Caddy for TLS
-- Tests: pytest (622 offline tests), Playwright + Vitest on the UI
+- Tests: pytest (816 offline tests), Playwright + Vitest on the UI
 
 ## Repository layout
 
@@ -248,7 +249,7 @@ oxy/
 ## Running the tests
 
 ```bash
-make test-core          # 622 offline unit tests, about ten seconds
+make test-core          # 816 offline unit tests, about ten seconds
 make test-integration   # requires a running engine + live external services
 ```
 
