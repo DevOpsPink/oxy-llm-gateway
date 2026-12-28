@@ -8,10 +8,7 @@ const nextConfig = {
   // PERFORMANCE OPTIMIZATIONS
   // ============================================================================
   
-  // Optimize CSS (inline critical CSS, remove unused)
   experimental: {
-    optimizeCss: true,
-    
     // Tree-shake large UI libraries (only import used components)
     optimizePackageImports: [
       'lucide-react',
