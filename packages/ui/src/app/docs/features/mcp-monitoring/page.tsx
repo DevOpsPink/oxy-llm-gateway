@@ -125,6 +125,8 @@ export default function MCPMonitoringDocs() {
             <p className="text-sm text-slate-500 mt-4">
               <code>description</code> is required (10 to 500 characters). <code>risk_level</code> is low, medium, high or
               critical (default low) and is copied to every tool of the server, as is <code>requires_approval</code>.
+              A server&apos;s <code>requires_approval</code> also applies at each call, and the tools of a disabled
+              server answer 403.
             </p>
           </div>
         </GlassCard>

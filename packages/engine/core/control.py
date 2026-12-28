@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import uuid
 from typing import Literal, Optional, TypedDict
 
 from core import log, resources
@@ -191,6 +192,18 @@ class ControlUnavailable(Exception):
     """
 
 
+def canonical_uuid(value: object) -> Optional[str]:
+    """One spelling of a UUID (lower case, with dashes), or None if the value is not one.
+
+    The database compares UUIDs as values, Redis compares keys as text: an id is put
+    in this form before it names a cache entry or a kill flag.
+    """
+    try:
+        return str(uuid.UUID(str(value)))
+    except ValueError:
+        return None
+
+
 async def is_session_terminated(session_id: Optional[str]) -> bool:
     """The kill flag for a session in Redis.
 
@@ -202,6 +215,7 @@ async def is_session_terminated(session_id: Optional[str]) -> bool:
         return False
     if not resources.redis:
         return False  # no Redis configured (offline tests): no flag can have been set
+    session_id = canonical_uuid(session_id) or session_id
     keys = [
         f"oxy:session:{session_id}:terminated",
         f"agent_kill:{session_id}",  # Legacy compatibility
@@ -221,6 +235,7 @@ async def mark_session_terminated(session_id: str, ttl_seconds: int = SESSION_TE
     """Set termination flag for a session (both new and legacy keys)."""
     if not resources.redis:
         return
+    session_id = canonical_uuid(session_id) or session_id
     try:
         await resources.redis.setex(f"oxy:session:{session_id}:terminated", ttl_seconds, "1")
         # Legacy key for backward compatibility

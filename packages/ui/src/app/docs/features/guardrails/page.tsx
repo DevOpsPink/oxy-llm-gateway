@@ -66,7 +66,7 @@ export default function GuardrailsDocs() {
               {[
                 {
                   type: 'Kill switch (paused)',
-                  desc: 'Setting "paused": true suspends the whole organization. /v1/chat/completions then refuses its requests with 403 org_suspended until paused is set back to false.',
+                  desc: 'Setting "paused": true suspends the whole organization. /v1/chat/completions and /v1/mcp/invoke then refuse its requests with 403 org_suspended until paused is set back to false.',
                   example: 'paused: false by default'
                 },
                 {

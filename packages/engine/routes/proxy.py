@@ -63,7 +63,8 @@ from core import (
     DLP_PATTERNS,  # DLP scanning patterns (ALWAYS ENABLED)
     EMAIL_PATTERN,
 )
-from core.control import ControlUnavailable, check_execution_allowed, is_session_terminated, get_org_status
+from core.control import (ControlUnavailable, canonical_uuid, check_execution_allowed, is_session_terminated,
+                          get_org_status)
 from dependencies import (
     build_api_key_dependency,
     db_error_log_fields,
@@ -1115,14 +1116,6 @@ class AgentContextRefused(Exception):
         self.message = message
 
 
-def _is_uuid(value: str) -> bool:
-    try:
-        uuid.UUID(str(value))
-        return True
-    except (ValueError, AttributeError, TypeError):
-        return False
-
-
 async def _session_row_from_db(session_id: str) -> Optional[dict]:
     """The agent_sessions row (owner, agent, kill state), or None. Raises ControlUnavailable."""
     try:
@@ -1229,9 +1222,14 @@ async def resolve_agent_context(request_headers: dict, organization_id: str) -> 
     if not agent_id and not session_id:
         return {"agent_id": None, "session_id": None, "agent_name": None}
 
+    # One spelling of each id from here on: cache entries, the kill flag and the database
+    # must all mean the same session however the request writes it.
+    ids = {}
     for header, value in (("X-Oxy-Agent-Id", agent_id), ("X-Oxy-Session-Id", session_id)):
-        if value and not _is_uuid(value):
+        ids[header] = canonical_uuid(value) if value else None
+        if value and ids[header] is None:
             raise AgentContextRefused(400, "invalid_agent_header", f"{header} must be a UUID.")
+    agent_id, session_id = ids["X-Oxy-Agent-Id"], ids["X-Oxy-Session-Id"]
 
     if session_id:
         row, fresh = await _session_context(session_id)

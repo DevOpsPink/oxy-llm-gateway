@@ -73,7 +73,7 @@ export default function BlockActionsDocs() {
                 { action: 'MCP parameters', desc: 'POST /v1/mcp/invoke with a secret in the parameters is refused with 403 when the tool\'s risk_level is high or critical, and logged with was_blocked=true. Low and medium risk tools still run.' },
                 { action: 'MCP requires_approval', desc: 'A tool with requires_approval answers 202 and creates an approval request that expires after 1 hour. Approving it does not release the call in this build: invoke keeps answering 202.' },
                 { action: 'MCP output', desc: 'Secrets in an MCP tool\'s output are redacted before the result is returned (metadata.was_redacted).' },
-                { action: 'paused agent', desc: 'Chat requests for an agent paused with POST /v1/agents/{agent_id}/pause get 403 agent_suspended (agent_disabled for a disabled agent).' },
+                { action: 'paused agent', desc: 'Chat requests for an agent paused with POST /v1/agents/{agent_id}/pause get 403 agent_suspended (agent_disabled for a disabled agent), and so do MCP tool calls in one of its sessions.' },
                 { action: 'killed session', desc: 'Chat requests with the X-Oxy-Session-Id of a killed session get 410 session_terminated.' },
                 { action: 'stored, not enforced', desc: 'The agent\'s allowed_tools and a tool\'s allowed_roles, allowed_agents and max_calls_per_minute are saved but not checked in this build.' },
               ].map((item) => (
@@ -95,7 +95,8 @@ export default function BlockActionsDocs() {
             <p className="text-sm text-slate-600 mb-4">
               There is no rule API for file, shell, HTTP or database actions. The chat-path secret scan always
               blocks. For MCP tools, risk_level and requires_approval are set per server (copied to each of its
-              tools at registration) or per tool. Both endpoints take a user JWT.
+              tools at registration) or per tool. A server&apos;s requires_approval, and whether it is disabled, are
+              also read at each call. Both endpoints take a user JWT of an owner or admin.
             </p>
             <CodeBlock
               language="json"

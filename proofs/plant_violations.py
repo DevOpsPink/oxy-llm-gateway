@@ -25,6 +25,11 @@ script exits non-zero.
   local_price   a local model's price is ignored: no budget ever caps it
   mcp_ssrf      every address counts as public: an MCP server inside the stack is fetched
   mcp_call      a tool call trusts the URL stored with the tool
+  mcp_roles     any member changes a tool's permissions
+  mcp_shadow    a tool name reaches any public tool, another organization's included
+  mcp_public    a browser role may mark its organization's tool public (1.1.7's policies)
+  mcp_session   a tool call does not look at the agent session
+  mcp_server    a tool call does not read its MCP server's requirement or switch
   tenancy       agent and session headers are not checked against the key's organization
   revoke        revoking a key leaves its cached record in Redis
   failclosed    with Redis down, the budget check and the kill check fail open
@@ -119,6 +124,15 @@ VAULT_OLD = (VAULT_NOW.replace("pgp_sym_encrypt(new_secret, vault._passphrase(),
              .replace("pgp_sym_decrypt(secret, vault._passphrase())",
                       "convert_from(decrypt(secret, vault._key(), 'aes'), 'utf8')"))
 assert VAULT_OLD.count("'aes'") == VAULT_NOW.count("'aes'") + 2, "the vault plant's anchors moved"
+
+# The two policies on tools as shipped, and as 1.1.7 had them: a browser role may mark a row public.
+TOOL_POLICIES = [_statement("CREATE POLICY %s ON tools " % n, "\n);", SCHEMA) for n in ("tools_insert_org", "tools_update_org")]
+assert all("is_public IS NOT TRUE" in p for p in TOOL_POLICIES), "the public-tool plant's anchors moved"
+
+
+def _policies(texts):
+    return " ".join("DROP POLICY %s ON tools; %s" % (p.split()[2], p) for p in texts)
+
 
 # name: proof that must fail, proofs to run, source edits (file, old, new), SQL (plant, undo), services to restart,
 # a compose file to lay over the stack's (PostgREST is recreated with it, and again without it afterwards)
@@ -218,6 +232,48 @@ PLANTS = {
                    "            pinned = await check_outbound_url(mcp_url)\n",
                    "            pinned = await check_outbound_url(mcp_url, allowed=[mcp_url.split(\"//\", 1)[-1].split(\"/\", 1)[0].split(\":\", 1)[0]])"
                    "  # PLANTED VIOLATION: the stored URL is trusted\n")],
+    },
+    "mcp_roles": {
+        "proof": "mcpaccess", "run": "mcpaccess",
+        "edits": [("routes/mcp.py",
+                   "    await require_org_admin(auth)\n\n    # Verify tool belongs to org\n",
+                   "\n    # Verify tool belongs to org  # PLANTED VIOLATION: any member changes a tool\n")],
+    },
+    "mcp_shadow": {
+        "proof": "mcpaccess", "run": "mcpaccess",
+        "edits": [("routes/mcp.py",
+                   "    return f\"organization_id.eq.{organization_id},and(is_public.is.true,organization_id.is.null)\"\n",
+                   "    return f\"organization_id.eq.{organization_id},is_public.eq.true\"  # PLANTED VIOLATION: any public tool\n")],
+    },
+    "mcp_public": {
+        "proof": "mcpaccess", "run": "mcpaccess",
+        "edits": [],
+        "sql": (_policies([p.replace("    is_public IS NOT TRUE AND\n", "") for p in TOOL_POLICIES]),
+                _policies(TOOL_POLICIES)),
+    },
+    "mcp_session": {
+        "proof": "mcpaccess", "run": "mcpaccess",
+        "edits": [("routes/mcp.py",
+                   "    if not session_id:\n        return {\"session_id\": None, \"agent_id\": None}\n    try:\n",
+                   "    if True:  # PLANTED VIOLATION: the session is not checked\n        return {\"session_id\": None, \"agent_id\": None}\n    try:\n")],
+    },
+    "mcp_spelling": {
+        "proof": "mcpaccess", "run": "mcpaccess",
+        "edits": [("core/control.py",
+                   "        return str(uuid.UUID(str(value)))\n",
+                   "        uuid.UUID(str(value))\n        return str(value)  # PLANTED VIOLATION: an id stays as the request writes it\n")],
+    },
+    "mcp_paused": {
+        "proof": "mcpaccess", "run": "mcpaccess",
+        "edits": [("routes/mcp.py",
+                   "    if not control[\"allowed\"]:\n        raise ToolCallRefused(",
+                   "    if False:  # PLANTED VIOLATION: a pause does not stop a tool call\n        raise ToolCallRefused(")],
+    },
+    "mcp_server": {
+        "proof": "mcpaccess", "run": "mcpaccess",
+        "edits": [("routes/mcp.py",
+                   "    if not tool.get(\"mcp_server_id\"):\n",
+                   "    if True:  # PLANTED VIOLATION: the server's requirement and switch are not read\n")],
     },
     "tenancy": {
         "proof": "tenancy", "run": "tenancy",
