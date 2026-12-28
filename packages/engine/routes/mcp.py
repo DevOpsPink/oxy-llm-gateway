@@ -33,7 +33,8 @@ import structlog
 
 from core import SUPABASE_KEY
 from core import log, resources, SUPABASE_URL, DLP_PATTERNS
-from dependencies import get_supabase_headers, require_org_admin
+from dependencies import get_supabase_headers, load_org_privacy_mode, require_org_admin
+from core.privacy_logging import tool_call_columns
 from core.control import ControlUnavailable, canonical_uuid, check_execution_allowed
 from core.outbound_url import OutboundURLRefused, check_outbound_url, joined
 from core.notify_channels import SLACK_PREFIX
@@ -281,15 +282,16 @@ async def log_tool_call(
     status: str = "success",
     error_message: Optional[str] = None
 ):
-    """Log tool call for audit trail."""
+    """Log tool call for audit trail. The arguments and the result follow the
+    organization's privacy mode (core/privacy_logging.tool_call_columns)."""
     try:
         await resources.supabase.table("tool_call_logs").insert({
             "organization_id": organization_id,
             "agent_session_id": session_id,
             "tool_name": tool_name,
             "tool_id": tool_id,
-            "input_parameters": input_parameters,
-            "output_result": output_result if not was_redacted else {"redacted": True},
+            **tool_call_columns(await load_org_privacy_mode(organization_id), input_parameters,
+                                output_result if not was_redacted else {"redacted": True}, redact_secrets),
             "threat_detected": threat_detected,
             "threat_type": threat_type,
             "was_blocked": was_blocked,
@@ -363,19 +365,6 @@ async def _server_settings(tool: Dict) -> Dict[str, bool]:
     return {"requires_approval": bool(server.get("requires_approval")), "is_active": server.get("is_active") is True}
 
 
-def _parameters_for_log(parameters: Dict) -> Dict:
-    """What a refused call's audit row keeps of its parameters: the refusal comes before the
-    secret scan, so secrets are redacted here. Only the names are kept when redaction would
-    break the JSON, or cannot cover the secret (a private key is matched by its header only)."""
-    text = json.dumps(parameters)
-    if "private_key" not in scan_for_secrets(text)["details"]:
-        try:
-            return json.loads(redact_secrets(text))
-        except ValueError:
-            pass
-    return {"parameter_names": [redact_secrets(name) for name in parameters]}
-
-
 async def _log_refused_call(refusal: HTTPException, organization_id: str, own_session_id: Optional[str],
                             tool: Dict, parameters: Dict) -> None:
     """The audit row of a refused call, written before the refusal is raised (FastAPI drops a
@@ -387,7 +376,7 @@ async def _log_refused_call(refusal: HTTPException, organization_id: str, own_se
         session_id=own_session_id,
         tool_name=tool["name"],
         tool_id=tool["id"],
-        input_parameters=_parameters_for_log(parameters),
+        input_parameters=parameters,
         output_result=None,
         was_blocked=True,
         status="blocked",

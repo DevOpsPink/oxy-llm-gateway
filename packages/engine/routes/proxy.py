@@ -78,7 +78,7 @@ from dependencies import (
 from security_utils import log_error_safe, provider_error_log_fields
 from providers import provider_registry, ProviderHTTPError, PricingEngine
 from core.costs import calculate_cost, record_request
-from core.privacy_logging import DEFAULT_MODE
+from core.privacy_logging import DEFAULT_MODE, tool_call_columns
 import re  # For DLP regex scanning
 from routes.usage import get_org_monthly_usage, increment_org_monthly_usage, current_month_slug
 
@@ -1285,16 +1285,20 @@ async def log_tool_call(
     was_redacted: bool = False,
     duration_ms: int = None,
     status: str = "success",
-    error_message: str = None
+    error_message: str = None,
+    privacy_mode: str = None
 ):
     """
     Log a tool call for audit trail.
-    
+
     Stored in tool_call_logs table for:
     - Security auditing
     - Debugging
     - Compliance
     - Usage analytics
+
+    The arguments and the result follow the privacy mode
+    (core/privacy_logging.tool_call_columns).
     """
     try:
         await resources.supabase.table("tool_call_logs").insert({
@@ -1302,8 +1306,8 @@ async def log_tool_call(
             "agent_session_id": session_id,
             "tool_name": tool_name,
             "tool_id": tool_id,
-            "input_parameters": input_parameters,
-            "output_result": output_result if not was_redacted else {"redacted": True},
+            **tool_call_columns(privacy_mode or await _load_org_privacy_mode(organization_id), input_parameters,
+                                output_result if not was_redacted else {"redacted": True}, redact_secrets),
             "threat_detected": threat_detected,
             "threat_type": threat_type,
             "was_blocked": was_blocked,
@@ -2151,7 +2155,8 @@ async def chat_completions_proxy(
                                 threat_detected=True,
                                 threat_type=tc_dlp["threat_type"],
                                 was_blocked=False,  # We don't block, just log
-                                status="threat_detected"
+                                status="threat_detected",
+                                privacy_mode=privacy_mode
                             )
                 
                 # Optionally redact secrets from tool call arguments

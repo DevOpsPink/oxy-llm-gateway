@@ -18,7 +18,7 @@ Email addresses are not checked, and neither is a short placeholder such as `sk-
 
 ## Where checks run
 - Pre-provider in `/v1/chat/completions` request path.
-- Tool call arguments are scanned and can be redacted before logging.
+- Tool call arguments in a non-streaming answer are scanned for secrets. What the audit log keeps of them follows the privacy mode: see `docs/security/privacy-modes.md`.
 
 ## Modes
 - `off`: skip DLP scanning.

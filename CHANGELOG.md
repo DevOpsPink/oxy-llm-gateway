@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.1.9] - 2026-12-28
+
+A privacy fix in the audit log of tool calls, and a production stack that starts the dashboard. Upgrade recommended.
+
+### Security
+- The audit log of tool calls (`tool_call_logs`) follows the organization's privacy mode, in the gateway and in the MCP routes: a call's arguments and result are kept only in `debug_full` with `OXY_DEBUG_FULL_LOGS` enabled, with detected secrets redacted. Approval requests keep the arguments for the person who decides.
+
+### Fixed
+- Following `DEPLOY.md`, step 5, brings up the dashboard: the image is built with the interface and its settings and starts on a read-only filesystem, and Redis gets its password (#81).
+
+### Upgrading
+- A production stack is upgraded with `docker compose -f docker-compose.prod.yml up -d --build`: without `--build` Compose starts the images built before.
+- Rows written by earlier releases keep what they held. To clear the arguments and results of organizations that are not in `debug_full`:
+
+```bash
+docker compose exec -T postgres psql -U postgres -d oxy -v ON_ERROR_STOP=1 -c "UPDATE tool_call_logs SET input_parameters = '{}', output_result = NULL FROM organizations o WHERE o.id = tool_call_logs.organization_id AND o.privacy_mode <> 'debug_full';"
+```
+
 ## [1.1.8] - 2026-12-28
 
 Security fixes in the MCP tool routes and the kill switch. Upgrade recommended.

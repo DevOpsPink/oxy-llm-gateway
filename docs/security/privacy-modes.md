@@ -7,6 +7,11 @@ Oxy supports configurable logging modes to control what is stored. Defaults are 
 - **metadata_only**: Extended metadata; still no prompt/response text.
 - **debug_full**: May log prompts/responses for troubleshooting. Requires `OXY_DEBUG_FULL_LOGS` enabled and explicit privacy_mode=debug_full; use only in non-sensitive contexts.
 
+## Tool calls in the audit log
+A tool call's arguments and result are the caller's content, as a prompt is. `tool_call_logs` records the tool's name, the status, the threat found and the timing in every mode, and the arguments and result only in `debug_full` with `OXY_DEBUG_FULL_LOGS` enabled, with detected secrets redacted. This holds for the gateway and for the MCP routes; a streamed answer writes no row. `tests/test_tool_call_log_privacy.py` plants a canary in an argument and in a result and reads every row written.
+
+An approval request (`tool_approvals`) keeps the call's arguments in every mode: the person who decides has to read them.
+
 ## Provider and database errors in the engine's log
 When a provider answers a request with an error, the engine's log line carries the HTTP status and a redacted message. The body of the answer is the provider's own free text and can echo part of the request, so it is logged only in `debug_full` with `OXY_DEBUG_FULL_LOGS` enabled, and then without the provider's key. In `zero_prompt_logging` and `metadata_only` the body is not logged. This holds for the Anthropic, OpenAI and Google adapters and for the request path that catches their errors; `tests/test_provider_error_bodies_privacy.py` plants a canary in the body of each and fails if it reaches a log line.
 
