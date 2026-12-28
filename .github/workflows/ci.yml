@@ -106,6 +106,36 @@ jobs:
           NEXT_PUBLIC_API_URL: http://localhost:8000
           NEXT_PUBLIC_SITE_URL: http://localhost:3000
 
+  # docker-compose.yml mounts the sources over the engine's image, so nothing above
+  # notices an image that lacks part of the engine. Up to 1.1.9 it lacked core/.
+  engine-image:
+    name: The engine's image starts without the sources
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: An image built without core/ fails the check (planted violation)
+        run: |
+          sed '\#packages/engine/core #d' Dockerfile.engine > "$RUNNER_TEMP/Dockerfile.planted"
+          if cmp -s Dockerfile.engine "$RUNNER_TEMP/Dockerfile.planted"; then
+            echo "FAIL: nothing was planted"; exit 1
+          fi
+          docker build -q -f "$RUNNER_TEMP/Dockerfile.planted" -t oxy-engine:planted .
+          if out="$(bash scripts/engine_image_check.sh oxy-engine:planted 2>&1)"; then
+            echo "FAIL: an image without core/ passed"; exit 1
+          fi
+          echo "$out" | tail -5
+          [[ "$out" == *"No module named 'core."* ]]
+
+      - name: The image starts on its own
+        run: |
+          docker build -q -f Dockerfile.engine -t oxy-engine:alone .
+          bash scripts/engine_image_check.sh oxy-engine:alone
+
   # DEPLOY.md, step 5, runs the dashboard from Dockerfile.ui's production stage.
   # Up to 1.1.8 that image was built without it, and the build said nothing, so
   # this job builds and starts it the way the step does and asks it for a page.
