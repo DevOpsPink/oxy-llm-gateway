@@ -29,6 +29,12 @@ Proofs: what Oxy claims, measured against a recording fake provider.
             the operator named (MCP_ALLOWED_HOSTS): the stack's own addresses, the
             loopback and the metadata service are refused, a URL stored before the
             check is refused at the call, and nothing reaches them.
+  mcpaccess Who may change an MCP tool, which tool a call reaches and what stops it: a
+            developer cannot change a tool's permissions; another organization cannot
+            publish a tool, and one marked public before is not called; a killed session's
+            call and another tenant's session id are refused; a server that requires
+            approval, or is disabled, holds its tools' calls. 0 refused calls reach the
+            tool server.
   tenancy   Another tenant sends requests carrying this tenant's agent and session
             ids. All are refused; none reaches the provider or lands on this
             tenant's agent.
@@ -984,6 +990,170 @@ def proof_mcp(results, tenants):
                       "allowed_call_status": st_call, "reached_inside": inside, "reached_allowed": through_allowed}
 
 
+def tool_calls():
+    """Calls that reached the fake MCP server since the last reset."""
+    return sum(1 for h in fake_hits() if h.get("path") == "/mcp/call")
+
+
+def developer_of(tenant):
+    """A second person in the tenant's organization, with the developer role (invitations are
+    not wired, so the membership row is written as an operator would): the headers they send."""
+    run = uuid.uuid4().hex[:10]
+    st, body, _ = http("POST", SUPA + "/auth/v1/signup",
+                       {"email": "proof-developer-%s@example.com" % run, "password": "proof-" + run + "-local"}, {"apikey": ANON})
+    assert st == 200 and body.get("access_token"), "sign-up failed: %s" % st
+    st, _, _ = http("POST", SUPA + "/rest/v1/organization_members",
+                    {"organization_id": tenant.org, "user_id": body["user"]["id"], "role": "developer", "status": "active"},
+                    {**SERVICE_HEADERS, "Prefer": "return=minimal"})
+    assert st in (200, 201, 204), "adding the developer failed: %s" % st
+    csrf = "proofcsrf" + run
+    return {"Authorization": "Bearer " + body["access_token"], "X-CSRF-Token": csrf, "Cookie": "csrf_token=" + csrf}
+
+
+def public_tool(org, name):
+    return {"organization_id": org, "name": name, "description": "proof", "tool_type": "mcp",
+            "mcp_server_url": MCP_ALLOWED, "is_public": True}
+
+
+def proof_mcpaccess(results, tenants):
+    """Who may change an MCP tool, which tool a call reaches, and what stops the call. Every
+    refused call is counted at the tool server: none may arrive. Up to 1.1.7 a developer could
+    change a tool's permissions, a tool marked public by any organization was found by name,
+    a killed agent session's tool calls went out, a server's requirement or its disabling did
+    not reach its tools, and a paused agent or organization still called them. The kill switch
+    also has to hold however a request writes its session id, for requests to the model too."""
+    t, other = Tenant("mcpaccess", Decimal("0")), Tenant("mcpother", Decimal("0"))
+    tenants.extend([t, other])
+    st, reg, _ = http("POST", API + "/v1/mcp/servers",
+                      {"name": "proof-access", "description": "the operator's own MCP server", "server_url": MCP_ALLOWED},
+                      t.jwt_headers())
+    assert st == 200 and reg.get("server_id"), "registering the server failed: %s" % st
+    server_url = "%s/v1/mcp/servers/%s" % (API, reg["server_id"])
+    st, listed, _ = http("GET", API + "/v1/mcp/tools?include_public=false", None, t.jwt_headers())
+    own = next(x["id"] for x in listed["tools"] if x["name"] == "proof_tool")
+    served, refused = {}, {}
+
+    def invoke(name="proof_tool", session=None, headers=None):
+        """(status, body, calls that reached the tool server because of it)."""
+        fake_reset()
+        body = {"tool_name": name, "parameters": {}, **({"agent_session_id": session} if session else {})}
+        status, answer, _ = http("POST", API + "/v1/mcp/invoke", body, headers or t.jwt_headers())
+        return status, answer, tool_calls()
+
+    def serve(case, got):
+        served[case] = {"status": got[0], "reached_tool": got[2]}
+
+    def refuse(case, want, got):
+        refused[case] = {"status": got[0], "expected": want, "reached_tool": got[2]}
+
+    serve("own_tool", invoke())
+
+    # Who may change a tool.
+    developer = developer_of(t)
+    permissions = "%s/v1/mcp/tools/%s/permissions" % (API, own)
+    st_admin, _, _ = http("POST", permissions, {"tool_id": own, "requires_approval": True}, t.jwt_headers())
+    st_developer, _, _ = http("POST", permissions, {"tool_id": own, "requires_approval": False}, developer)
+    refuse("developer_calls_a_held_tool_after_trying_to_release_it", 202, invoke(headers=developer))
+    http("POST", permissions, {"tool_id": own, "requires_approval": False}, t.jwt_headers())
+
+    # The server's requirement and its switch.
+    http("PATCH", server_url, {"requires_approval": True}, t.jwt_headers())
+    refuse("server_requires_approval", 202, invoke())
+    http("PATCH", server_url, {"requires_approval": False, "is_active": False}, t.jwt_headers())
+    refuse("server_disabled", 403, invoke())
+    http("PATCH", server_url, {"is_active": True}, t.jwt_headers())
+    serve("server_enabled_again", invoke())
+
+    # The agent session.
+    agent_id, session = t.agent_session()
+    _, others_session = other.agent_session()
+
+    def another_session():
+        """One more running session of the same agent (a plan limits agents, not sessions)."""
+        st, made, _ = http("POST", "%s/v1/agents/%s/sessions" % (API, agent_id), {}, t.jwt_headers())
+        assert st in (200, 201), "starting the session failed: %s %s" % (st, str(made)[:200])
+        made = made.get("session") or made
+        return made.get("id") or made.get("session_id")
+    serve("live_session", invoke(session=session))
+    refuse("another_organizations_session", 403, invoke(session=others_session))
+    st_kill, _, _ = http("POST", "%s/v1/agent-sessions/%s/kill" % (API, session), None, {"Authorization": "Bearer " + t.key})
+    refuse("killed_session", 410, invoke(session=session))
+
+    # One spelling of a session id. A request keeps a copy of the session for 30 seconds, and
+    # a kill has to reach that copy however the next request writes the id: a tool call and a
+    # request to the model.
+    gateway = {}
+    spellings = {"capitals": str.upper, "no_dashes": lambda s: s.replace("-", ""),
+                 "braces": "{%s}".__mod__, "urn": "urn:uuid:".__add__}
+    for name, spell in spellings.items():
+        session = another_session()
+        headers = {"X-Oxy-Session-Id": spell(session)}
+        serve("tool_call_%s" % name, invoke(session=spell(session)))
+        st_before, _ = t.chat("[proof:mcpaccess:%s:before] ping" % name, headers)
+        http("POST", "%s/v1/agent-sessions/%s/kill" % (API, session), None, {"Authorization": "Bearer " + t.key})
+        refuse("killed_session_%s" % name, 410, invoke(session=spell(session)))
+        fake_reset()
+        st_after, _ = t.chat("[proof:mcpaccess:%s:after] ping" % name, headers)
+        gateway[name] = {"before_the_kill": st_before, "after_the_kill": st_after,
+                         "reached_provider_after_the_kill": len(tagged(fake_requests(), "[proof:mcpaccess:"))}
+
+    # A pause of the agent or of the organization, checked as the gateway checks it.
+    session = another_session()
+    serve("before_the_pause", invoke(session=session))
+    st_pause, _, _ = http("POST", "%s/v1/agents/%s/pause" % (API, agent_id), {}, t.jwt_headers())
+    refuse("paused_agent", 403, invoke(session=session))
+    st_resume, _, _ = http("POST", "%s/v1/agents/%s/resume" % (API, agent_id), {}, t.jwt_headers())
+    serve("agent_resumed", invoke(session=session))
+    by_key = {"Authorization": "Bearer " + t.key}
+    st_stop, _, _ = http("POST", API + "/v1/guardrails", {"paused": True}, by_key)
+    refuse("paused_organization", 403, invoke(session=session))
+    refuse("paused_organization_call_without_a_session", 403, invoke())
+    st_start, _, _ = http("POST", API + "/v1/guardrails", {"paused": False}, by_key)
+    serve("organization_resumed", invoke(session=session))
+    pause_statuses = {"agent_pause": st_pause, "agent_resume": st_resume,
+                      "organization_pause": st_stop, "organization_resume": st_start}
+
+    # Which tool a name reaches. Another organization, with its own browser-side credentials:
+    theirs = {"apikey": ANON, "Authorization": "Bearer " + other.jwt, "Prefer": "return=representation"}
+    st_insert, _, _ = http("POST", SUPA + "/rest/v1/tools", public_tool(other.org, "proof_published"), theirs)
+    st_private, mine, _ = http("POST", SUPA + "/rest/v1/tools",
+                               {**public_tool(other.org, "proof_private"), "is_public": False}, theirs)
+    assert st_private == 201 and mine, "another organization's own private tool: %s" % st_private
+    st_update, _, _ = http("PATCH", "%s/rest/v1/tools?id=eq.%s" % (SUPA, mine[0]["id"]), {"is_public": True}, theirs)
+    # A row an earlier release let another organization publish, and a tool of the platform
+    # (no organization) with the same name as this organization's own.
+    service = {**SERVICE_HEADERS, "Prefer": "return=representation"}
+    st_old, old, _ = http("POST", SUPA + "/rest/v1/tools", public_tool(other.org, "proof_published_before"), service)
+    st_platform, platform, _ = http("POST", SUPA + "/rest/v1/tools", public_tool(None, "proof_tool"), service)
+    assert st_old == 201 and st_platform == 201, "writing the rows failed: %s %s" % (st_old, st_platform)
+    try:
+        refuse("tool_published_by_another_organization", 404, invoke("proof_published_before"))
+        _, listed, _ = http("GET", API + "/v1/mcp/tools?include_public=true", None, t.jwt_headers())
+        published = sorted(x["name"] for x in listed["tools"] if x["name"].startswith("proof_publish"))
+        got = invoke()
+        serve("own_tool_beside_a_platform_one", got)
+        own_used = ((got[1] or {}).get("metadata") or {}).get("tool_id") == own
+    finally:
+        # No public row is left behind for the other proofs.
+        for row in platform or []:
+            http("DELETE", "%s/rest/v1/tools?id=eq.%s" % (SUPA, row["id"]), None, SERVICE_HEADERS)
+        http("DELETE", "%s/rest/v1/tools?organization_id=eq.%s" % (SUPA, other.org), None, SERVICE_HEADERS)
+
+    browser_refused = {"insert": st_insert in (401, 403), "update": st_update in (401, 403)}
+    ok = (all(r == {"status": 200, "reached_tool": 1} for r in served.values())
+          and st_admin == 200 and st_developer == 403 and st_kill == 200
+          and all(r["status"] == r["expected"] and r["reached_tool"] == 0 for r in refused.values())
+          and all(browser_refused.values()) and not published and own_used
+          and all(g == {"before_the_kill": 200, "after_the_kill": 410, "reached_provider_after_the_kill": 0}
+                  for g in gateway.values())
+          and all(s == 200 for s in pause_statuses.values()))
+    results["mcpaccess"] = {"ok": ok, "refused_calls": refused, "served_calls": served,
+                            "model_requests_by_session_spelling": gateway, "pause_statuses": pause_statuses,
+                            "developer_permissions_status": st_developer, "kill_status": st_kill,
+                            "browser_role_refused_public": browser_refused, "published_tools_listed": published,
+                            "own_tool_used": own_used}
+
+
 def log_rows(query):
     """request_logs rows matching a PostgREST filter, counted by the database."""
     st, _, hdrs = http("GET", "%s/rest/v1/request_logs?%s&select=id" % (SUPA, query), None,
@@ -1068,9 +1238,9 @@ def proof_audit(results, tenants):
 
 
 PROOFS = {"budget": proof_budget, "dlp": proof_dlp, "kill": proof_kill, "local": proof_local,
-          "providerkeys": proof_providerkeys, "providererrors": proof_providererrors, "mcp": proof_mcp, "tenancy": proof_tenancy, "revoke": proof_revoke, "failclosed": proof_failclosed, "surface": proof_surface,
+          "providerkeys": proof_providerkeys, "providererrors": proof_providererrors, "mcp": proof_mcp, "mcpaccess": proof_mcpaccess, "tenancy": proof_tenancy, "revoke": proof_revoke, "failclosed": proof_failclosed, "surface": proof_surface,
           "keys": proof_keys}
-ORDER = ["budget", "dlp", "kill", "local", "providerkeys", "providererrors", "mcp", "tenancy", "revoke", "failclosed", "surface", "keys", "audit"]
+ORDER = ["budget", "dlp", "kill", "local", "providerkeys", "providererrors", "mcp", "mcpaccess", "tenancy", "revoke", "failclosed", "surface", "keys", "audit"]
 
 
 def main():

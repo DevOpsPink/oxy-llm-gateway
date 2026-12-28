@@ -350,6 +350,11 @@ class SupabaseTable:
         self._filters[column] = f"eq.{value}"
         return self
 
+    def is_(self, column: str, value: str):
+        """Filter with IS: "null", "true" or "false"."""
+        self._range_filters.append((column, f"is.{value}"))
+        return self
+
     def gte(self, column: str, value):
         """Filter where column >= value."""
         self._range_filters.append((column, f"gte.{value}"))
@@ -669,7 +674,7 @@ limiter = Limiter(key_func=get_remote_address)
 
 app = FastAPI(
     title="Oxy Engine API", 
-    version="1.1.7",
+    version="1.1.8",
     description="""
 # Oxy Engine - AI Control Plane
 
@@ -2680,7 +2685,7 @@ async def health(request: Request):
     """
     health_status = {
         "status": "active",
-        "version": "1.1.7",
+        "version": "1.1.8",
         "timestamp": datetime.now(timezone.utc).isoformat()
     }
     

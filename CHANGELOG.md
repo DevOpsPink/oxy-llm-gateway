@@ -1,5 +1,45 @@
 # Changelog
 
+## [1.1.8] - 2026-12-28
+
+Security fixes in the MCP tool routes and the kill switch. Upgrade recommended.
+All of them concern signed-in users and agents of an installation; none is reachable without an account. Where sign-up is open, as in the local defaults of `docker-compose.yml`, anyone who can reach the server can create one.
+
+### Security
+
+The fixes cover, in the routes under `/v1/mcp`:
+
+- who may change a tool's permissions;
+- which tools an organization can see and call by name;
+- the agent session named by a tool call;
+- a paused agent or organization;
+- the settings of the MCP server a tool belongs to;
+
+and the kill switch on an agent session, for tool calls and requests to the model alike.
+
+A database that already ran `db/schema.sql` needs `db/upgrade-1.1.8.sql`: see Upgrading.
+
+### Changed
+
+- **An MCP server's approval requirement now applies to the calls to its tools**, and a disabled server's tools answer 403. Before, only the tool's own setting was read. Approving a call still does not release it (see README, "Not wired in this release"), so a tool behind a server with `requires_approval` stops running until the requirement is taken off.
+- A tool call that names an agent session is refused when the session is not the organization's (403) or has been killed (410), and with 503 when neither Redis nor the database can say.
+- A tool call is refused with 403 while the organization, or the agent of the call's session, is paused, as a request to the model already is. A call that names no session names no agent: only the organization's pause applies to it.
+- Public tools are the platform's only (no organization): `GET /v1/mcp/tools`, a tool's card and `POST /v1/mcp/invoke` show and call an organization's own tools and those, and its own wins when the names match.
+- 815 offline engine tests, 771 before (44 more, all in `tests/test_mcp_access.py`); 1 is skipped without `OXY_API_KEY`. A new proof, `mcpaccess`, makes 14 proofs; 7 new planted violations make 32.
+
+### Upgrading
+
+A database older than 1.1.7 runs `db/upgrade-1.1.7.sql` first. Then stop the stack, run the script, start 1.1.8:
+
+```bash
+docker compose stop
+docker compose up -d postgres
+docker compose exec -T postgres psql -U postgres -d oxy -v ON_ERROR_STOP=1 < db/upgrade-1.1.8.sql
+docker compose up -d --build
+```
+
+The script changes two row-security policies and no data, and can run twice. On a database you do not run yourself, such as a hosted Supabase project, run it in its SQL editor as the owner role.
+
 ## [1.1.7] - 2026-12-21
 
 Tightened default function privileges.

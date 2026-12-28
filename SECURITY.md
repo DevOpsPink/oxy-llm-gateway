@@ -33,7 +33,7 @@ Oxy is Apache 2.0 software and a reference implementation, not a hosted or certi
 
 1. Set your own `SUPABASE_JWT_SECRET` and sign new anon and service-role keys with it.
 2. Set `SUPABASE_VAULT_KEY`, `POSTGRES_PASSWORD` and `REDIS_PASSWORD`. PostgREST's own database password is generated on each install's first boot; set `AUTHENTICATOR_PASSWORD` to choose it instead.
-3. Point GoTrue at a real SMTP server and set `GOTRUE_MAILER_AUTOCONFIRM` to `false`.
+3. Point GoTrue at a real SMTP server and set `GOTRUE_MAILER_AUTOCONFIRM` to `false`. If nobody new needs to register, close sign-up (`GOTRUE_DISABLE_SIGNUP: "true"`).
 4. Serve everything over TLS; `docker-compose.prod.yml` and the `Caddyfile` show one way.
 
 `DEPLOY.md` walks through a deployment others can reach.

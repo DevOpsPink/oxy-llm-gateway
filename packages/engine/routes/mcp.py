@@ -34,8 +34,10 @@ import structlog
 from core import SUPABASE_KEY
 from core import log, resources, SUPABASE_URL, DLP_PATTERNS
 from dependencies import get_supabase_headers, require_org_admin
+from core.control import ControlUnavailable, canonical_uuid, check_execution_allowed
 from core.outbound_url import OutboundURLRefused, check_outbound_url, joined
 from core.notify_channels import SLACK_PREFIX
+from routes.proxy import AgentContextRefused, resolve_agent_context
 import re
 
 # ============================================================================
@@ -299,6 +301,98 @@ async def log_tool_call(
         }).execute()
     except Exception as e:
         log.error("log_tool_call_failed", tool_name=tool_name, error=str(e)[:200])
+
+
+# ============================================================================
+# WHICH TOOLS, AND WHAT STOPS A CALL
+# ============================================================================
+
+def _visible_to(organization_id: str) -> str:
+    """The tools an organization may see and call: its own, and the platform's (public, with
+    no organization). A tool another organization marked public is not one of them."""
+    return f"organization_id.eq.{organization_id},and(is_public.is.true,organization_id.is.null)"
+
+
+class ToolCallRefused(HTTPException):
+    """A tool call that must not leave the engine."""
+
+
+async def _check_agent_session(session_id: Optional[str], organization_id: str) -> Dict:
+    """The gateway's own check of an agent session (routes/proxy.py): it belongs to the
+    organization and is not killed. When neither Redis nor the database can say, the call
+    is refused. A call that names no session is not checked. Returns the session's id and
+    its agent's, each None for a call without a session."""
+    if not session_id:
+        return {"session_id": None, "agent_id": None}
+    try:
+        return await resolve_agent_context({"x-oxy-session-id": session_id}, organization_id)
+    except AgentContextRefused as e:
+        message = "agent_session_id must be a UUID." if e.code == "invalid_agent_header" else e.message
+        raise ToolCallRefused(status_code=e.status_code, detail={"code": e.code, "message": message})
+    except ControlUnavailable:
+        raise ToolCallRefused(status_code=503, detail={
+            "code": "kill_switch_unavailable",
+            "message": "The kill switch cannot be checked right now; the call is refused."})
+
+
+async def _check_not_paused(organization_id: str, agent_id: Optional[str]) -> None:
+    """The gateway's own check of a pause (core/control.py): the organization, and the
+    agent of the call's session."""
+    control = await check_execution_allowed(org_id=organization_id, agent_id=agent_id)
+    if not control["allowed"]:
+        raise ToolCallRefused(status_code=control["status_code"], detail={
+            "code": control["code"], "message": control["message"]})
+
+
+async def _server_settings(tool: Dict) -> Dict[str, bool]:
+    """The MCP server's approval requirement and its switch, read at the time of the call.
+    A server that is missing, or belongs to another organization than its tool, counts as
+    disabled; one that cannot be read refuses the call."""
+    if not tool.get("mcp_server_id"):
+        return {"requires_approval": False, "is_active": True}
+    try:
+        result = await resources.supabase.table("mcp_servers").select(
+            "organization_id, requires_approval, is_active"
+        ).eq("id", tool["mcp_server_id"]).limit(1).execute()
+    except Exception as e:
+        log.error("mcp_server_lookup_failed", tool_id=tool["id"], error=str(e)[:200])
+        raise ToolCallRefused(status_code=503, detail="The tool's MCP server cannot be checked; the call is refused.")
+    server = result.data[0] if result.data else None
+    if not server or str(server.get("organization_id")) != str(tool.get("organization_id")):
+        return {"requires_approval": True, "is_active": False}
+    return {"requires_approval": bool(server.get("requires_approval")), "is_active": server.get("is_active") is True}
+
+
+def _parameters_for_log(parameters: Dict) -> Dict:
+    """What a refused call's audit row keeps of its parameters: the refusal comes before the
+    secret scan, so secrets are redacted here. Only the names are kept when redaction would
+    break the JSON, or cannot cover the secret (a private key is matched by its header only)."""
+    text = json.dumps(parameters)
+    if "private_key" not in scan_for_secrets(text)["details"]:
+        try:
+            return json.loads(redact_secrets(text))
+        except ValueError:
+            pass
+    return {"parameter_names": [redact_secrets(name) for name in parameters]}
+
+
+async def _log_refused_call(refusal: HTTPException, organization_id: str, own_session_id: Optional[str],
+                            tool: Dict, parameters: Dict) -> None:
+    """The audit row of a refused call, written before the refusal is raised (FastAPI drops a
+    background task when the route raises). own_session_id is the call's session only when it
+    is known to be the organization's: another tenant's id is never written down."""
+    detail = refusal.detail if isinstance(refusal.detail, dict) else {"message": refusal.detail}
+    await log_tool_call(
+        organization_id=organization_id,
+        session_id=own_session_id,
+        tool_name=tool["name"],
+        tool_id=tool["id"],
+        input_parameters=_parameters_for_log(parameters),
+        output_result=None,
+        was_blocked=True,
+        status="blocked",
+        error_message=str(detail.get("message"))[:200],
+    )
 
 
 # ============================================================================
@@ -567,29 +661,31 @@ async def list_available_tools(
 ):
     """
     List all tools available to this organization.
-    
+
     Includes:
     - Organization-specific MCP tools
-    - Public tools (if include_public=True)
-    - Built-in Oxy tools
+    - Platform tools, public and with no organization (if include_public=True);
+      an organization's own tool replaces a platform tool of the same name
     """
     organization_id = auth["organization_id"]
-    
-    # Query: org tools OR public tools
+
+    fields = ("id, organization_id, name, description, tool_type, risk_level, "
+              "requires_approval, usage_count, is_public, mcp_server_url")
     if include_public:
-        result = await resources.supabase.table("tools").select(
-            "id, name, description, tool_type, risk_level, "
-            "requires_approval, usage_count, is_public, mcp_server_url"
-        ).or_(
-            f"organization_id.eq.{organization_id},is_public.eq.true"
+        result = await resources.supabase.table("tools").select(fields).or_(
+            _visible_to(organization_id)
         ).execute()
     else:
-        result = await resources.supabase.table("tools").select(
-            "id, name, description, tool_type, risk_level, "
-            "requires_approval, usage_count, is_public, mcp_server_url"
-        ).eq("organization_id", organization_id).execute()
-    
-    return {"tools": result.data or [], "count": len(result.data or [])}
+        result = await resources.supabase.table("tools").select(fields).eq(
+            "organization_id", organization_id
+        ).execute()
+
+    rows = result.data or []
+    own = {r["name"] for r in rows if str(r.get("organization_id")) == str(organization_id)}
+    tools = [{k: v for k, v in r.items() if k != "organization_id"} for r in rows
+             if str(r.get("organization_id")) == str(organization_id) or r["name"] not in own]
+
+    return {"tools": tools, "count": len(tools)}
 
 
 @router.get("/tools/{tool_id}")
@@ -603,7 +699,7 @@ async def get_tool_details(
     result = await resources.supabase.table("tools").select("*").eq(
         "id", tool_id
     ).or_(
-        f"organization_id.eq.{organization_id},is_public.eq.true"
+        _visible_to(organization_id)
     ).single().execute()
     
     if not result.data:
@@ -641,8 +737,8 @@ async def invoke_tool(
     """
     organization_id = auth["organization_id"]
     user_id = auth["user_id"]
-    session_id = invocation.agent_session_id
-    
+    session_id = invocation.agent_session_id or None
+
     started_at = time.time()
     
     log.info("tool_invocation_start",
@@ -650,22 +746,43 @@ async def invoke_tool(
              organization_id=organization_id,
              session_id=session_id)
     
-    # 1. Fetch tool metadata
+    # 1. Fetch tool metadata: at most the organization's own and the platform's
     tool_result = await resources.supabase.table("tools").select("*").eq(
         "name", invocation.tool_name
     ).or_(
-        f"organization_id.eq.{organization_id},is_public.eq.true"
-    ).limit(1).execute()
-    
+        _visible_to(organization_id)
+    ).limit(2).execute()
+
     if not tool_result.data:
         raise HTTPException(
-            status_code=404, 
+            status_code=404,
             detail=f"Tool not found: {invocation.tool_name}"
         )
-    
-    tool = tool_result.data[0]
+
+    tool = next(
+        (r for r in tool_result.data if str(r.get("organization_id")) == str(organization_id)),
+        tool_result.data[0],
+    )
     tool_id = tool["id"]
-    
+
+    # The agent session, a pause and the tool's MCP server can each refuse the call
+    try:
+        agent = await _check_agent_session(session_id, organization_id)
+    except ToolCallRefused as refusal:
+        # A terminated session (410) is the one refusal that proves the id is the organization's
+        own = canonical_uuid(session_id) if refusal.status_code == 410 else None
+        await _log_refused_call(refusal, organization_id, own, tool, invocation.parameters)
+        raise
+    session_id = agent["session_id"]
+    try:
+        await _check_not_paused(organization_id, agent["agent_id"])
+        server = await _server_settings(tool)
+        if not server["is_active"]:
+            raise ToolCallRefused(status_code=403, detail="This tool's MCP server is disabled.")
+    except ToolCallRefused as refusal:
+        await _log_refused_call(refusal, organization_id, session_id, tool, invocation.parameters)
+        raise
+
     # 2. DLP scan input parameters
     input_str = json.dumps(invocation.parameters)
     input_scan = scan_for_secrets(input_str)
@@ -697,7 +814,7 @@ async def invoke_tool(
             )
     
     # 3. Check if approval required
-    if tool["requires_approval"]:
+    if tool["requires_approval"] or server["requires_approval"]:
         # =================================================================
         # 🛡️ TOOL APPROVAL WORKFLOW (ENTERPRISE SECURITY)
         # =================================================================
@@ -709,16 +826,22 @@ async def invoke_tool(
         # =================================================================
         
         # Check for existing pending approval
-        existing = await resources.supabase.table("tool_approvals").select(
+        pending = resources.supabase.table("tool_approvals").select(
             "id, status, created_at"
         ).eq("tool_id", tool_id).eq(
             "organization_id", organization_id
-        ).eq("agent_session_id", session_id or "").eq(
+        ).eq(
             "status", "pending"
         ).gte(
-            "created_at", 
+            "created_at",
             (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
-        ).limit(1).execute()
+        )
+        # A call without a session matches the requests without one ("" is not a UUID)
+        if session_id:
+            pending = pending.eq("agent_session_id", session_id)
+        else:
+            pending = pending.is_("agent_session_id", "null")
+        existing = await pending.limit(1).execute()
         
         if existing.data:
             # Return pending approval response
@@ -791,6 +914,10 @@ async def invoke_tool(
             async with httpx.AsyncClient() as client:
                 url, kwargs = joined(pinned, "/mcp/call")
                 kwargs["headers"]["Content-Type"] = "application/json"
+                # The last checks before the call leaves: a kill or a pause may have
+                # landed while the address was being resolved.
+                agent = await _check_agent_session(session_id, organization_id)
+                await _check_not_paused(organization_id, agent["agent_id"])
                 response = await client.post(
                     url,
                     json={
@@ -821,6 +948,10 @@ async def invoke_tool(
         else:
             raise HTTPException(status_code=400, detail=f"Unknown tool type: {tool['tool_type']}")
             
+    except ToolCallRefused as refusal:
+        await _log_refused_call(refusal, organization_id, session_id, tool, invocation.parameters)
+        raise
+
     except OutboundURLRefused as e:
         status = "failed"
         error_message = f"MCP server URL not allowed: {e}"
@@ -943,11 +1074,12 @@ async def set_tool_permissions(
 ):
     """
     Set permissions for a tool.
-    
+
     Only org owners/admins can modify permissions.
     """
     organization_id = auth["organization_id"]
-    
+    await require_org_admin(auth)
+
     # Verify tool belongs to org
     tool_result = await resources.supabase.table("tools").select("id").eq(
         "id", tool_id
@@ -978,7 +1110,7 @@ async def get_tool_permissions(
     result = await resources.supabase.table("tools").select(
         "id, name, allowed_roles, allowed_agents, requires_approval, max_calls_per_minute"
     ).eq("id", tool_id).or_(
-        f"organization_id.eq.{organization_id},is_public.eq.true"
+        _visible_to(organization_id)
     ).single().execute()
     
     if not result.data:

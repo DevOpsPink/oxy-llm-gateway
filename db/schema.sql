@@ -2732,9 +2732,13 @@ CREATE POLICY tools_select_public ON tools FOR SELECT USING (
     organization_id IN (SELECT organization_id FROM organization_members WHERE user_id = (SELECT auth.uid()) AND status = 'active')
 );
 CREATE POLICY tools_insert_org ON tools FOR INSERT WITH CHECK (
+    is_public IS NOT TRUE AND
     organization_id IN (SELECT organization_id FROM organization_members WHERE user_id = (SELECT auth.uid()) AND role IN ('owner', 'admin') AND status = 'active')
 );
 CREATE POLICY tools_update_org ON tools FOR UPDATE USING (
+    organization_id IN (SELECT organization_id FROM organization_members WHERE user_id = (SELECT auth.uid()) AND role IN ('owner', 'admin') AND status = 'active')
+) WITH CHECK (
+    is_public IS NOT TRUE AND
     organization_id IN (SELECT organization_id FROM organization_members WHERE user_id = (SELECT auth.uid()) AND role IN ('owner', 'admin') AND status = 'active')
 );
 CREATE POLICY tools_delete_org ON tools FOR DELETE USING (
