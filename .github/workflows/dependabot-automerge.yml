@@ -2,11 +2,12 @@ name: Dependabot auto-merge
 
 # Merges a Dependabot pull request of patch and minor updates once both of this
 # repository's gates have finished green for its commit: CI (the engine tests,
-# the UI, the stack, the nine proofs with their planted violations and the
-# devcontainer) and CodeQL. It is triggered by CI, the slower of the two, and
-# checks the other. Major versions are never merged here: .github/dependabot.yml
-# does not propose them, and a pull request that lists one, or a dependency
-# whose update type is not stated, is left for a person.
+# the UI and its production image, the stack, the proofs with their planted
+# violations and the devcontainer) and CodeQL. It is triggered by CI, the
+# slower of the two, and checks the other. Major versions are never merged
+# here: .github/dependabot.yml does not propose them, and a pull request that
+# lists one, or a dependency whose update type is not stated, is left for a
+# person.
 #
 # NOT `gh pr merge --auto`. That hands the decision to GitHub's auto-merge,
 # which waits for the checks a branch rule marks as REQUIRED. The protect-main
