@@ -35,6 +35,11 @@ Proofs: what Oxy claims, measured against a recording fake provider.
             call and another tenant's session id are refused; a server that requires
             approval, or is disabled, holds its tools' calls. 0 refused calls reach the
             tool server.
+  toollog   What a tool call carries and returns is not kept in tool_call_logs in
+            metadata_only, in zero_prompt_logging, or in debug_full while the
+            operator's switch is off: a canary goes through a tool call in the
+            model's answer, a served, a held, an approved and a refused MCP call.
+            The approval request keeps the arguments, for the person who decides.
   tenancy   Another tenant sends requests carrying this tenant's agent and session
             ids. All are refused; none reaches the provider or lands on this
             tenant's agent.
@@ -1154,6 +1159,79 @@ def proof_mcpaccess(results, tenants):
                             "own_tool_used": own_used}
 
 
+TOOL_LOG_SETTINGS = ("metadata_only", "zero_prompt_logging", "debug_full")
+
+
+def _tool_log_run(t, canary):
+    """A canary through every way tool_call_logs is written, then what the table holds."""
+    agent_id, session = t.agent_session()
+    who = {"X-Oxy-Agent-Id": agent_id, "X-Oxy-Session-Id": session}
+    statuses = {}
+    statuses["model"], answer = t.chat("[proof:toollog] [tool:%s] save the note" % canary, who)
+    t.sent += 1
+    statuses["stream"], stream, _ = http("POST", API + "/v1/chat/completions",
+                                         {"model": MODEL, "stream": True, "messages": [
+                                             {"role": "user", "content": "[proof:toollog] [tool:%s] again" % canary}]},
+                                         {"Authorization": "Bearer " + t.key, **who})
+    st, reg, _ = http("POST", API + "/v1/mcp/servers",
+                      {"name": "proof-log", "description": "the operator's own MCP server", "server_url": MCP_ALLOWED},
+                      t.jwt_headers())
+    assert st == 200 and reg.get("server_id"), "registering the server failed: %s" % st
+    server = "%s/v1/mcp/servers/%s" % (API, reg["server_id"])
+
+    def invoke():
+        return http("POST", API + "/v1/mcp/invoke",
+                    {"tool_name": "proof_tool", "parameters": {"note": canary, "echo": canary},
+                     "agent_session_id": session}, t.jwt_headers())
+
+    statuses["served"], served, _ = invoke()
+    http("PATCH", server, {"requires_approval": True}, t.jwt_headers())
+    statuses["held"], held, _ = invoke()
+    approval = ((held or {}).get("detail") or {}).get("approval_id")
+    statuses["decision"], _, _ = http("POST", "%s/v1/mcp/approvals/%s" % (API, approval), {"action": "approve"}, t.jwt_headers())
+    http("PATCH", server, {"requires_approval": False}, t.jwt_headers())
+    http("POST", "%s/v1/agent-sessions/%s/kill" % (API, session), None, {"Authorization": "Bearer " + t.key})
+    statuses["refused"], _, _ = invoke()
+
+    query = ("SELECT count(*), count(*) FILTER (WHERE input_parameters <> '{}'::jsonb OR output_result IS NOT NULL), "
+             "count(*) FILTER (WHERE position('%s' in x::text) > 0), coalesce(string_agg(status, ',' ORDER BY status), '') "
+             "FROM tool_call_logs x WHERE organization_id = '%s'" % (canary, t.org))
+    for _ in range(30):  # rows are written in the background
+        rows, with_content, with_canary, row_statuses = psql(query)[0].split("|")
+        if int(rows) >= 4:  # model, served, decision, refused
+            break
+        time.sleep(1)
+    kept = psql("SELECT count(*) FROM tool_approvals WHERE organization_id = '%s' AND position('%s' in parameters::text) > 0"
+                % (t.org, canary))[0]
+    return {"statuses": statuses, "rows": int(rows), "row_statuses": row_statuses.split(","),
+            "rows_with_content": int(with_content), "rows_with_the_canary": int(with_canary),
+            "canary_came_back_to_the_caller": all(canary in json.dumps(x) for x in (answer, stream, served)),
+            "approval_requests_keeping_the_arguments": int(kept)}
+
+
+def proof_toollog(results, tenants):
+    """What a tool call carries and what it returns are the caller's content, as a prompt is.
+    tool_call_logs keeps neither in metadata_only, in zero_prompt_logging, or in debug_full
+    while the operator's OXY_DEBUG_FULL_LOGS is off, as it is on this stack. A canary goes
+    through a tool call in the model's answer (streamed and not), a served MCP call, a held one
+    and its approval, and a refused one. An approval request keeps the arguments, for the
+    person who decides. Up to 1.1.8 the rows kept a call's arguments and results."""
+    settings = {}
+    for mode in TOOL_LOG_SETTINGS:
+        t = Tenant("toollog" + mode.split("_")[0], Decimal("0"))
+        tenants.append(t)
+        # Before the first request, so the key cache never holds another mode.
+        psql("UPDATE organizations SET privacy_mode = '%s' WHERE id = '%s'" % (mode, t.org))
+        settings[mode] = _tool_log_run(t, "canary-" + uuid.uuid4().hex)
+    wanted = {"model": 200, "stream": 200, "served": 200, "held": 202, "decision": 200, "refused": 410}
+    # One row each for the model's tool call, the served call, the approval and the refused call.
+    ok = all(r["statuses"] == wanted and r["row_statuses"] == ["blocked", "success", "success", "threat_detected"]
+             and r["rows_with_content"] == 0 and r["rows_with_the_canary"] == 0
+             and r["canary_came_back_to_the_caller"] and r["approval_requests_keeping_the_arguments"] == 1
+             for r in settings.values())
+    results["toollog"] = {"ok": ok, "settings": settings}
+
+
 def log_rows(query):
     """request_logs rows matching a PostgREST filter, counted by the database."""
     st, _, hdrs = http("GET", "%s/rest/v1/request_logs?%s&select=id" % (SUPA, query), None,
@@ -1238,9 +1316,10 @@ def proof_audit(results, tenants):
 
 
 PROOFS = {"budget": proof_budget, "dlp": proof_dlp, "kill": proof_kill, "local": proof_local,
-          "providerkeys": proof_providerkeys, "providererrors": proof_providererrors, "mcp": proof_mcp, "mcpaccess": proof_mcpaccess, "tenancy": proof_tenancy, "revoke": proof_revoke, "failclosed": proof_failclosed, "surface": proof_surface,
+          "providerkeys": proof_providerkeys, "providererrors": proof_providererrors, "mcp": proof_mcp, "mcpaccess": proof_mcpaccess,
+          "toollog": proof_toollog, "tenancy": proof_tenancy,"revoke": proof_revoke, "failclosed": proof_failclosed, "surface": proof_surface,
           "keys": proof_keys}
-ORDER = ["budget", "dlp", "kill", "local", "providerkeys", "providererrors", "mcp", "mcpaccess", "tenancy", "revoke", "failclosed", "surface", "keys", "audit"]
+ORDER = ["budget", "dlp", "kill", "local", "providerkeys", "providererrors", "mcp", "mcpaccess", "toollog", "tenancy", "revoke", "failclosed", "surface", "keys", "audit"]
 
 
 def main():

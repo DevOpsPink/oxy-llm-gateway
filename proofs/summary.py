@@ -62,6 +62,13 @@ def rows(r, plants):
                      % (len(refused), sum(1 for v in refused.values() if v.get("status") == v.get("expected")),
                         sum(1 for v in refused.values() if v.get("reached_tool")), len(served),
                         sum(1 for v in served.values() if v.get("status") == 200 and v.get("reached_tool"))), x["ok"]))
+    if "toollog" in r:
+        x = r["toollog"]
+        settings = (x.get("settings") or {}).values()
+        rows.append(("toollog", "Tool call log", "a canary sent through a model's tool call and through served, approved and refused MCP calls under %s privacy settings: %s rows written, %s hold an argument or a result, %s hold the canary; %s approval requests keep the arguments, for the person who decides"
+                     % (len(settings), sum(s.get("rows", 0) for s in settings), sum(s.get("rows_with_content", 0) for s in settings),
+                        sum(s.get("rows_with_the_canary", 0) for s in settings),
+                        sum(s.get("approval_requests_keeping_the_arguments", 0) for s in settings)), x["ok"]))
     if "tenancy" in r:
         t = r["tenancy"]
         rows.append(("tenancy", "Tenancy", "%s requests with another tenant's agent and session ids: %s refused, %s reached the provider"
