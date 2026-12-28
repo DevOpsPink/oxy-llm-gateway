@@ -25,9 +25,19 @@ import os
 import re
 import structlog
 from typing import Any, Callable, Optional
+from urllib.parse import parse_qs, urlsplit
 from cryptography.fernet import Fernet
 
 log = structlog.get_logger()
+
+
+def redis_url_has_password(url: str) -> bool:
+    """Whether a Redis URL carries a password, in its authority or as ?password=."""
+    try:
+        parts = urlsplit(url)
+        return bool(parts.password or parse_qs(parts.query).get("password"))
+    except ValueError:
+        return False
 
 
 class SecretString:
