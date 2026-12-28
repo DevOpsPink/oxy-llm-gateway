@@ -1,5 +1,22 @@
 # Changelog
 
+## [Unreleased]
+
+The production stack of `DEPLOY.md` step 5 (`docker-compose.prod.yml`) comes up. In no release from 1.0.0 to 1.1.9 did it.
+
+### Fixed
+- The engine did not start, for three reasons. Compose ran it with `--loop uvloop`, which the image does not have ([CI run](https://github.com/heyvaldemar/oxy-llm-gateway/actions/runs/52355337810)). Past that, in production mode it refused an ordinary Redis password ([CI run](https://github.com/heyvaldemar/oxy-llm-gateway/actions/runs/52357323597)). Past that, its image lacked the `core`, `integrations` and `templates` folders: `docker-compose.yml` mounts the sources over the image, so development never saw it.
+- The interface did not start ([CI run](https://github.com/heyvaldemar/oxy-llm-gateway/actions/runs/52363898367)). `Dockerfile.ui` filtered a package that does not exist, so the image was built without the interface and the build passed. `pnpm` downloaded itself at the first start, on a read-only filesystem. The `NEXT_PUBLIC_*` settings never reached the build, `pnpm prune --prod` removed Next.js, and Compose required a file `DEPLOY.md` never asks for.
+- The rest of the stack: Redis had no password to start with; the dashboard's health check asked for a path that does not exist; Caddy refused its configuration; the workers had no way out to the database; the settings of `DEPLOY.md` refused the domain; and the proxy sent `/billing`, `/auth/sso` and `/organizations` to the dashboard.
+
+### Added
+- CI brings the production stack up from a clean clone, as `DEPLOY.md` says, and starts the engine's image with no sources mounted over it, after seeing an image without `core/` fail.
+
+### Upgrading
+- `DEPLOY.md` says that the production file has no database and serves a hosted Supabase. Read its steps 3 and 5 again: both `.env` files need more than before.
+- Upgrade with `docker compose -f docker-compose.prod.yml up -d --build`.
+- In production mode `REDIS_URL` has to carry a password, and `docker-compose.prod.yml` builds that URL from `REDIS_PASSWORD`. A `/`, `?` or `#` in the password breaks the address: generate it with `openssl rand -hex 32`.
+
 ## [1.1.9] - 2026-12-28
 
 A privacy fix in the audit log of tool calls. Upgrade recommended, and check the rows earlier releases wrote (Upgrading).
@@ -16,7 +33,7 @@ A privacy fix in the audit log of tool calls. Upgrade recommended, and check the
 - Decisions on approval requests now reach the audit log of tool calls: an approval as `success`, with a note that the call has not run, and a rejection as `blocked`. Up to 1.1.8 the database refused these rows. `tool_approvals` has who decided and when (`approved_by`, `approved_at`), for rejections too.
 
 ### Upgrading
-- Upgrade with `docker compose up -d --build`: without `--build` Compose starts the images built before. `docker-compose.prod.yml` as shipped does not start, in this release and in the earlier ones: its engine asks for `uvloop`, which the image does not have ([CI run](https://github.com/heyvaldemar/oxy-llm-gateway/actions/runs/52355337810)). The fix is in #81. If you run an adapted copy of that file, it needs `--build` too.
+- Upgrade with `docker compose up -d --build`: without `--build` Compose starts the images built before. `docker-compose.prod.yml` as shipped does not start, in this release and in the earlier ones: its engine asks for `uvloop`, which the image does not have ([CI run](https://github.com/heyvaldemar/oxy-llm-gateway/actions/runs/52355337810)); past that, in production mode it refuses an ordinary Redis password, and its image lacks the `core`, `integrations` and `templates` folders. The fix is in #81. If you run an adapted copy of that file, it needs `--build` too.
 - Rows written by earlier releases keep what they held: this release deletes and rewrites nothing. The commands below are for the bundled Postgres of `docker-compose.yml`. `docker-compose.prod.yml` runs no database: there, as with any hosted Supabase, paste the SQL between the quotes into the Supabase SQL editor. Count the rows that hold content in organizations that are not in `debug_full`:
 
 ```bash

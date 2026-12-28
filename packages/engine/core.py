@@ -19,7 +19,7 @@ from typing import Optional
 from dotenv import load_dotenv
 
 # Import security utilities
-from security_utils import CacheEncryption
+from security_utils import CacheEncryption, redis_url_has_password
 from redis_scripts import (
     # DEPRECATION: Budget scripts moved to core.budget.BudgetManager
     # Only non-budget scripts remain here
@@ -87,8 +87,10 @@ log.info(
 
 # Validate Redis password in production
 if ENVIRONMENT == "production":
-    if "password" not in REDIS_URL and ":@" not in REDIS_URL:
-        log.critical("fatal_startup_error", error="Redis password required in production but not found in REDIS_URL")
+    if not redis_url_has_password(REDIS_URL):
+        log.critical("fatal_startup_error",
+                     error="Redis password required in production but not found in REDIS_URL "
+                           "(percent-encode '/', '?' and '#' in it)")
         raise EnvironmentError("FATAL: Redis must have password authentication in production")
     log.info("redis_security_validated", message="Redis password authentication confirmed for production")
 

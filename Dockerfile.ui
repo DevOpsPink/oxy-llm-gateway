@@ -69,11 +69,25 @@ RUN pnpm install --frozen-lockfile
 # Copy UI source code
 COPY packages/ui ./packages/ui
 
-# Build Next.js (uses Webpack based on our config)
-RUN pnpm --filter ui build
+# `next build` writes the NEXT_PUBLIC_* values into the bundle, so the image is
+# built with the ones the browser will use: docker-compose.prod.yml passes them
+# from the root .env (DEPLOY.md, step 5). An empty one stops the build.
+ARG NEXT_PUBLIC_SUPABASE_URL
+ARG NEXT_PUBLIC_SUPABASE_ANON_KEY
+ARG NEXT_PUBLIC_API_URL
+ARG NEXT_PUBLIC_SITE_URL
+RUN : "${NEXT_PUBLIC_SUPABASE_URL:?set it in .env, DEPLOY.md step 5}" \
+      "${NEXT_PUBLIC_SUPABASE_ANON_KEY:?set it in .env, DEPLOY.md step 5}" \
+      "${NEXT_PUBLIC_API_URL:?set it in .env, DEPLOY.md step 5}" \
+      "${NEXT_PUBLIC_SITE_URL:?set it in .env, DEPLOY.md step 5}"
 
-# Cleanup: remove devDependencies to reduce image size
-RUN CI=true pnpm prune --prod
+# Build Next.js (uses Webpack based on our config). --fail-if-no-match: a filter
+# that names no package fails the build instead of skipping it.
+RUN pnpm --fail-if-no-match --filter oxy-ui build
+
+# Cleanup: remove devDependencies to reduce image size. Not `pnpm prune --prod`:
+# in this workspace it emptied packages/ui/node_modules, Next included.
+RUN CI=true pnpm install --frozen-lockfile --prod
 
 # Set correct permissions
 RUN chown -R nextjs:nodejs /app
@@ -86,9 +100,11 @@ EXPOSE 3000
 ENV NODE_ENV=production
 ENV PORT=3000
 
-# Health check (Node.js script)
+# Health check: the sign-in page answers 200
 HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
-    CMD node -e "require('http').get('http://localhost:3000/api/health', (r) => {if(r.statusCode !== 200) throw new Error('Health check failed')})" || exit 1
+    CMD node -e "require('http').get('http://localhost:3000/login', (r) => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"
 
-# Start production server
-CMD ["pnpm", "--filter", "ui", "start"]
+# Node runs Next itself: pnpm through corepack would download itself at the first
+# start, into a home this user does not have, on a filesystem that is read-only.
+WORKDIR /app/packages/ui
+CMD ["node", "node_modules/next/dist/bin/next", "start"]

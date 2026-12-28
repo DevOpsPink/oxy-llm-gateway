@@ -2,6 +2,19 @@
 # Automatic HTTPS with Let's Encrypt
 # Replace {$DOMAIN} with your actual domain in production
 
+# Engine routes the dashboard and Stripe call, outside /v1 and /management.
+(engine) {
+    reverse_proxy engine:8000 {
+        transport http {
+            dial_timeout 10s
+            response_header_timeout 30s
+        }
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}
+
 {$DOMAIN:localhost} {
     # Enable automatic HTTPS
     # Caddy will automatically obtain and renew SSL certificates from Let's Encrypt
@@ -55,7 +68,7 @@
             transport http {
                 dial_timeout 10s
                 response_header_timeout 60s
-                read_buffer_size 4096
+                read_buffer 4096
             }
             
             # Forward real client IP
@@ -76,13 +89,23 @@
             transport http {
                 dial_timeout 10s
                 response_header_timeout 30s
-                read_buffer_size 4096
+                read_buffer 4096
             }
             
             header_up X-Real-IP {remote_host}
             header_up X-Forwarded-For {remote_host}
             header_up X-Forwarded-Proto {scheme}
         }
+    }
+    
+    handle /billing/* {
+        import engine
+    }
+    handle /auth/sso/* {
+        import engine
+    }
+    handle /organizations* {
+        import engine
     }
     
     # Health check endpoint (to engine)
@@ -121,7 +144,7 @@
             transport http {
                 dial_timeout 10s
                 response_header_timeout 30s
-                read_buffer_size 8192
+                read_buffer 8192
             }
             
             header_up X-Real-IP {remote_host}

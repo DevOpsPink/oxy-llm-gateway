@@ -97,7 +97,6 @@ services:
       --host 0.0.0.0 
       --port 8000 
       --workers 4
-      --loop uvloop
       --no-access-log
       --proxy-headers
       --forwarded-allow-ips='*'
@@ -172,8 +171,10 @@ services:
     # FIX: Disable healthcheck inherited from engine
     healthcheck:
       disable: true
+    # frontend: the way out to a hosted Supabase (backend is internal).
     networks:
       - backend
+      - frontend
     logging:
       driver: "json-file"
       options:
@@ -221,8 +222,10 @@ services:
     # FIX: Disable healthcheck inherited from engine
     healthcheck:
       disable: true
+    # frontend: the way out to a hosted Supabase (backend is internal).
     networks:
       - backend
+      - frontend
     logging:
       driver: "json-file"
       options:
@@ -271,8 +274,10 @@ services:
     # FIX: Disable healthcheck inherited from engine
     healthcheck:
       disable: true
+    # frontend: the way out to a hosted Supabase (backend is internal).
     networks:
       - backend
+      - frontend
     logging:
       driver: "json-file"
       options:
@@ -320,8 +325,10 @@ services:
     # FIX: Disable healthcheck inherited from engine
     healthcheck:
       disable: true
+    # frontend: the way out to a hosted Supabase (backend is internal).
     networks:
       - backend
+      - frontend
     logging:
       driver: "json-file"
       options:
@@ -378,8 +385,10 @@ services:
       timeout: 10s
       retries: 3
       start_period: 30s
+    # frontend: the way out to a hosted Supabase (backend is internal).
     networks:
       - backend
+      - frontend
     logging:
       driver: "json-file"
       options:
@@ -458,8 +467,10 @@ services:
       timeout: 10s
       retries: 3
       start_period: 30s
+    # frontend: the way out to a hosted Supabase (backend is internal).
     networks:
       - backend
+      - frontend
     logging:
       driver: "json-file"
       options:
@@ -479,15 +490,21 @@ services:
       args:
         BUILD_DATE: ${BUILD_DATE:-}
         VCS_REF: ${VCS_REF:-}
+        # Written into the bundle by `next build`, from the root .env
+        # (DEPLOY.md, step 5). The image's build stops on an empty one.
+        NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL:-}
+        NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY:-}
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-}
+        NEXT_PUBLIC_SITE_URL: ${NEXT_PUBLIC_SITE_URL:-}
     image: oxy-ui:${VERSION:-latest}
     ports:
       - "127.0.0.1:3000:3000"
     env_file:
-      - ./packages/ui/.env.local
+      - path: ./packages/ui/.env.local
+        required: false
     environment:
       - NODE_ENV=production
       - INTERNAL_API_URL=http://engine:8000
-    command: pnpm --filter ./packages/ui start
     depends_on:
       engine:
         condition: service_healthy
@@ -516,7 +533,8 @@ services:
     read_only: true
     tmpfs:
       - /tmp
-      - /app/.next/cache
+      # Next's image cache, owned by the image's user (uid 1001).
+      - /app/packages/ui/.next/cache:uid=1001
 
   caddy:
     image: docker.io/library/caddy:2.11.8-alpine@sha256:f6228111e5fafa1a5238258d0858e103f10599b8d1659a146e7726681a002bb9

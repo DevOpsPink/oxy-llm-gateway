@@ -13,6 +13,8 @@ This document covers running Oxy in production: two deployment patterns, TLS, se
 
 Pattern A is what `docker-compose.yml` configures by default. Pattern B drops the four Supabase-equivalent containers and points `SUPABASE_URL` at your hosted project.
 
+The production file, `docker-compose.prod.yml`, has no database in it: it is for Pattern B. Pattern A runs from `docker-compose.yml`, which is written for local use (no TLS proxy, development defaults): harden it yourself before you expose it.
+
 ## 1. Provision a VPS
 
 Any modern Linux VPS works. Tested combinations:
@@ -63,9 +65,12 @@ Edit `.env` with production values — see [the env vars reference](#environment
 ```env
 ENVIRONMENT=production
 SECRET_KEY=<generate with: openssl rand -hex 32>
-REDIS_PASSWORD=<generate with: openssl rand -base64 32>
+REDIS_PASSWORD=<generate with: openssl rand -hex 32>
 SUPABASE_JWT_SECRET=<generate with: openssl rand -hex 32>
 SUPABASE_VAULT_KEY=<generate with: openssl rand -base64 32>
+# The engine answers only these names and origins: with the file's defaults it refuses your domain
+ALLOWED_HOSTS=yourcompany.com
+ALLOWED_ORIGINS=https://yourcompany.com
 ```
 
 For Pattern B (hosted Supabase) also set:
@@ -93,7 +98,6 @@ Pick a domain. For Cloudflare:
 | Type | Name | Content | Proxy |
 |---|---|---|---|
 | A | `@` | `YOUR_SERVER_IP` | Proxied |
-| A | `api` | `YOUR_SERVER_IP` | Proxied |
 
 Update nameservers at your registrar. Allow up to 30 minutes for propagation.
 
@@ -104,23 +108,43 @@ In Cloudflare → SSL/TLS:
 
 ## 5. Launch with `docker-compose.prod.yml`
 
+`docker-compose.prod.yml` runs no database: it is for pattern B, a hosted Supabase. The dashboard's image is built for one address (`NEXT_PUBLIC_*` are written into it); for another address, build it again.
+
 The repository ships a production compose file with TLS via Caddy, hardened security options (`read-only` filesystems, `no-new-privileges`, resource limits), structured JSON logging, and Prometheus metrics.
 
 ```bash
 cd /opt/oxy
 git pull origin main
 
-# Set your domain for Caddy's automatic Let's Encrypt
-echo "DOMAIN=yourcompany.com" >> .env
+nano .env   # in /opt/oxy, next to docker-compose.prod.yml
+```
 
-docker compose -f docker-compose.prod.yml up -d
+Compose fills `docker-compose.prod.yml` from this root `.env`, not from `packages/engine/.env`:
+
+```env
+# Caddy's automatic Let's Encrypt
+DOMAIN=yourcompany.com
+
+# The same password as in packages/engine/.env: Redis does not start without it
+REDIS_PASSWORD=<the value from step 3>
+GRAFANA_PASSWORD=<a password of its own>
+
+# The dashboard is built with these: a change takes another `up -d --build`
+NEXT_PUBLIC_SUPABASE_URL=https://<project>.supabase.co
+NEXT_PUBLIC_SUPABASE_ANON_KEY=<anon key>
+NEXT_PUBLIC_API_URL=https://yourcompany.com
+NEXT_PUBLIC_SITE_URL=https://yourcompany.com
+```
+
+```bash
+docker compose -f docker-compose.prod.yml up -d --build
 docker compose -f docker-compose.prod.yml logs -f
 ```
 
-Caddy automatically obtains and renews Let's Encrypt certificates for `${DOMAIN}` and `api.${DOMAIN}`. Verify:
+Caddy automatically obtains and renews Let's Encrypt certificates for `${DOMAIN}`. The dashboard and the API share that name. Verify:
 
 ```bash
-curl https://api.yourcompany.com/health
+curl https://yourcompany.com/health
 # → {"status":"healthy", ...}
 ```
 
@@ -128,7 +152,7 @@ curl https://api.yourcompany.com/health
 
 The Stripe module is for operators who charge their own users for gateway access. To turn it on:
 
-1. [Create webhook endpoint](https://dashboard.stripe.com/webhooks) pointing at `https://api.yourcompany.com/billing/webhook`
+1. [Create webhook endpoint](https://dashboard.stripe.com/webhooks) pointing at `https://yourcompany.com/billing/webhook`
 2. Subscribe to: `checkout.session.completed`, `customer.subscription.{created,updated,deleted}`, `invoice.{paid,payment_failed}`
 3. Copy the signing secret (`whsec_...`) into `.env` as `STRIPE_WEBHOOK_SECRET`
 4. Create one Stripe price per plan tier (`starter`, `growth`, `business`, `enterprise`), monthly and optionally yearly; the amounts are yours to set
@@ -141,7 +165,7 @@ Without Stripe, skip this section: the Stripe endpoints answer 503, everything e
 
 The compose file ships with Prometheus (`prometheus.yml`) and Grafana (`grafana/`). Once running, `/metrics` is exposed (basic-auth-protected — set `METRICS_USER` / `METRICS_PASSWORD`).
 
-For external monitoring point at `https://api.yourcompany.com/health` — it returns `200` with Redis and Postgres reachability status, suitable as an uptime probe.
+For external monitoring point at `https://yourcompany.com/health` — it returns `200` with Redis and Postgres reachability status, suitable as an uptime probe.
 
 For error tracking set `SENTRY_DSN` in `.env`. The engine and UI both ship with Sentry integration.
 
@@ -158,7 +182,7 @@ SUPABASE_URL=              # https://<project>.supabase.co or http://nginx-postg
 SUPABASE_SERVICE_KEY=      # service-role JWT
 SUPABASE_JWT_SECRET=       # must match between engine, PostgREST, and GoTrue
 REDIS_URL=                 # redis://:<password>@redis:6379/0
-REDIS_PASSWORD=            # openssl rand -base64 32
+REDIS_PASSWORD=            # openssl rand -hex 32 (it goes into a URL, so no '/')
 ```
 
 ### Required for self-hosted Postgres (Pattern A)
@@ -197,7 +221,7 @@ SENTRY_DSN=                # error tracking
 METRICS_USER=admin
 METRICS_PASSWORD=          # openssl rand -base64 48
 ALLOWED_ORIGINS=https://yourcompany.com
-ALLOWED_HOSTS=yourcompany.com,api.yourcompany.com
+ALLOWED_HOSTS=yourcompany.com
 RATE_LIMIT_PER_MINUTE=60
 ```
 
@@ -217,7 +241,7 @@ GOTRUE_SMTP_ADMIN_EMAIL=
 
 **"Cannot connect to Docker daemon"** — `systemctl start docker`. If on a fresh VPS, log out and back in after adding your user to the docker group.
 
-**"Database migration failed"** in the engine logs — for Pattern A this usually means a partial init left the volume in an inconsistent state. Wipe and retry: `docker compose -f docker-compose.prod.yml down -v && docker compose -f docker-compose.prod.yml up -d`. **This destroys data.**
+**"Database migration failed"** in the engine logs — for Pattern A this usually means a partial init left the volume in an inconsistent state. Wipe and retry: `docker compose down -v && docker compose up -d`. **This destroys data.**
 
 **Caddy can't get certificates** — check that ports 80/443 are open on the VPS firewall (`ufw allow 80,443/tcp`), that DNS A records point at the right IP, and that Cloudflare is in Full (strict) mode. Caddy logs (`docker compose -f docker-compose.prod.yml logs caddy`) show ACME details.
 
@@ -231,8 +255,10 @@ GOTRUE_SMTP_ADMIN_EMAIL=
 cd /opt/oxy
 git pull origin main
 docker compose -f docker-compose.prod.yml pull
-docker compose -f docker-compose.prod.yml up -d --remove-orphans
+docker compose -f docker-compose.prod.yml up -d --build --remove-orphans
 ```
+
+`--build` matters: the engine's and the dashboard's images are built from the checkout, and without it Compose starts the ones built before, so an upgrade's fixes do not arrive.
 
 Schema changes ship in `db/schema.sql`. For Pattern B (hosted Supabase) re-apply via the dashboard SQL editor or `psql -f db/schema.sql`. For Pattern A the schema only re-applies on a fresh volume; for in-place updates use a migration tool or apply incremental SQL manually. A release that changes the database ships the SQL as `db/upgrade-<version>.sql`, with its steps in the CHANGELOG.
 
@@ -241,7 +267,7 @@ Schema changes ship in `db/schema.sql`. For Pattern B (hosted Supabase) re-apply
 Pattern A:
 
 ```bash
-docker compose -f docker-compose.prod.yml exec postgres \
+docker compose exec postgres \
   pg_dump -U postgres -d oxy -F c -f /var/lib/postgresql/data/backup-$(date +%F).dump
 
 # Copy to offsite storage
