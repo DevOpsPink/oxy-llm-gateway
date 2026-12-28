@@ -9,10 +9,12 @@ up here and nowhere else.
   POST /v1/chat/completions   answer with a fixed completion and usage; a prompt carrying
                               [fail:500], [fail:reset] or [fail:timeout] gets an error instead:
                               HTTP 500, the connection dropped with no answer, or no answer
-                              for FAIL_TIMEOUT_S seconds (longer than the engine waits)
+                              for FAIL_TIMEOUT_S seconds (longer than the engine waits).
+                              A prompt carrying [tool:<text>] gets a tool call whose arguments
+                              hold that text, streamed when the request asks for a stream
   POST /v1beta/models/<m>:generateContent        answer as Gemini does (also :streamGenerateContent)
   GET  /mcp/tools             answer as an MCP server with one tool (proof_tool)
-  POST /mcp/call              answer a tool call
+  POST /mcp/call              answer a tool call; a parameter named echo comes back in the result
   GET  /_stats                {"count": N}
   GET  /_requests             [{"t": unix_time, "body": {...}}, ...]
   GET  /_gemini               every Gemini request: [{"t", "path", "key", "text"}, ...]; "key" is the
@@ -49,14 +51,31 @@ _gemini = []
 _hits = []
 QUIET = ("/_stats", "/_requests", "/_gemini", "/_hits", "/_reset", "/", "/health", "/v1/models")
 GEMINI = re.compile(r"^/v1beta/models/[^/:?]+:(generateContent|streamGenerateContent)$")
+TOOL = re.compile(r"\[tool:([^\[\]]{1,200})\]")  # bounded: a prompt is the caller's text
+TOOL_KEY = "sk-" + "a" * 48
+
+
+def _prompt(body):
+    try:
+        return str(body["messages"][-1]["content"])
+    except (KeyError, IndexError, TypeError):
+        return ""
+
+
+def _tool_call(body):
+    """The tool call a prompt asks the model to make, else None. Its arguments carry the text
+    the prompt names and a key-shaped string of the fake's own, which the gateway's scan of
+    tool arguments finds; the key is never in the prompt."""
+    found = TOOL.search(_prompt(body))
+    if not found:
+        return None
+    arguments = json.dumps({"note": found.group(1), "key": TOOL_KEY})
+    return {"id": "call_fake", "type": "function", "function": {"name": "proof_tool", "arguments": arguments}}
 
 
 def _failure(body):
     """The failure a prompt asks for: '500', 'reset' or 'timeout', else None."""
-    try:
-        text = str(body["messages"][-1]["content"])
-    except (KeyError, IndexError, TypeError):
-        return None
+    text = _prompt(body)
     for mode in ("500", "reset", "timeout"):
         if "[fail:%s]" % mode in text:
             return mode
@@ -73,6 +92,19 @@ class Handler(BaseHTTPRequestHandler):
         data = json.dumps(payload).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _send_stream(self, body, call):
+        """A tool call as server-sent events."""
+        chunks = [{"id": "chatcmpl-fake", "object": "chat.completion.chunk", "model": body.get("model", "gpt-4o-mini"),
+                   "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+                  for delta, finish in (({"role": "assistant", "tool_calls": [dict(call, index=0)]}, None),
+                                        ({}, "tool_calls"))]
+        data = ("".join("data: %s\n\n" % json.dumps(c) for c in chunks) + "data: [DONE]\n\n").encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -144,7 +176,11 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
         if self.path == "/mcp/call":
-            return self._send(200, {"result": "ok", "tool": body.get("tool")})
+            answer = {"result": "ok", "tool": body.get("tool")}
+            parameters = body.get("parameters") or {}
+            if "echo" in parameters:  # a tool whose result carries the caller's own text
+                answer["echoed"] = parameters["echo"]
+            return self._send(200, answer)
         if self.path.rstrip("/").endswith("/chat/completions"):
             with _lock:
                 _requests.append({"t": time.time(), "body": body})
@@ -165,13 +201,18 @@ class Handler(BaseHTTPRequestHandler):
                 time.sleep(FAIL_TIMEOUT_S)
                 self.close_connection = True
                 return
+            call = _tool_call(body)
+            if call and body.get("stream"):
+                return self._send_stream(body, call)
+            message = {"role": "assistant", "content": "ok"}
+            if call:
+                message = {"role": "assistant", "content": None, "tool_calls": [call]}
             return self._send(200, {
                 "id": "chatcmpl-fake",
                 "object": "chat.completion",
                 "created": int(time.time()),
                 "model": body.get("model", "gpt-4o-mini"),
-                "choices": [{"index": 0, "finish_reason": "stop",
-                             "message": {"role": "assistant", "content": "ok"}}],
+                "choices": [{"index": 0, "finish_reason": "tool_calls" if call else "stop", "message": message}],
                 "usage": {"prompt_tokens": PROMPT_TOKENS, "completion_tokens": COMPLETION_TOKENS,
                           "total_tokens": PROMPT_TOKENS + COMPLETION_TOKENS},
             })

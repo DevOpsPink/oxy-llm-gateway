@@ -1,5 +1,38 @@
 # Changelog
 
+## [1.1.9] - 2026-12-28
+
+A privacy fix in the audit log of tool calls. Upgrade recommended, and check the rows earlier releases wrote (Upgrading).
+
+### Security
+- The audit log of tool calls (`tool_call_logs`) follows the organization's privacy mode, in the gateway and in the MCP routes: a call's arguments and result are kept only in `debug_full` with `OXY_DEBUG_FULL_LOGS` enabled, with detected secrets redacted. Up to 1.1.8 they were written in every mode: the arguments of MCP calls and of model tool calls in which a secret was found, as they were sent, secrets included, and the results of MCP calls.
+- Two places keep content in every mode, on purpose, and `SECURITY.md` now says so: an approval request (the arguments in `tool_approvals.parameters`, for the person who decides, and a rejection's `rejection_reason`), and what your own code writes on an agent session (`initial_context`, `metadata`, `final_output`).
+- `docs/security/dlp-checks.md` now says what is not scanned: a streamed answer is not checked before it reaches the caller, and the arguments of its tool calls are not scanned at all.
+
+### Added
+- The `toollog` proof: a canary sent through every way a tool call is written down, in each privacy mode, with six planted violations.
+
+### Fixed
+- Decisions on approval requests now reach the audit log of tool calls: an approval as `success`, with a note that the call has not run, and a rejection as `blocked`. Up to 1.1.8 the database refused these rows. `tool_approvals` has who decided and when (`approved_by`, `approved_at`), for rejections too.
+
+### Upgrading
+- Upgrade with `docker compose up -d --build`: without `--build` Compose starts the images built before. `docker-compose.prod.yml` as shipped does not start, in this release and in the earlier ones: its engine asks for `uvloop`, which the image does not have ([CI run](https://github.com/heyvaldemar/oxy-llm-gateway/actions/runs/52355337810)). The fix is in #81. If you run an adapted copy of that file, it needs `--build` too.
+- Rows written by earlier releases keep what they held: this release deletes and rewrites nothing. The commands below are for the bundled Postgres of `docker-compose.yml`. `docker-compose.prod.yml` runs no database: there, as with any hosted Supabase, paste the SQL between the quotes into the Supabase SQL editor. Count the rows that hold content in organizations that are not in `debug_full`:
+
+```bash
+docker compose exec -T postgres psql -U postgres -d oxy -c "SELECT count(*) FROM tool_call_logs t JOIN organizations o ON o.id = t.organization_id WHERE o.privacy_mode <> 'debug_full' AND (t.input_parameters <> '{}'::jsonb OR t.output_result IS NOT NULL);"
+```
+
+- To clear them, run this yourself:
+
+```bash
+docker compose exec -T postgres psql -U postgres -d oxy -v ON_ERROR_STOP=1 -c "UPDATE tool_call_logs t SET input_parameters = '{}', output_result = NULL FROM organizations o WHERE o.id = t.organization_id AND o.privacy_mode <> 'debug_full' AND (t.input_parameters <> '{}'::jsonb OR t.output_result IS NOT NULL);"
+```
+
+- Both commands leave out the organizations in `debug_full`. Their earlier rows stay as they were written, without redaction.
+- If you never turned `OXY_DEBUG_FULL_LOGS` on, nothing should have been kept for any organization: drop `o.privacy_mode <> 'debug_full' AND` from both.
+- If the count is not zero, treat the keys and passwords that passed through tool calls as readable by anyone who can read the database or its backups, and replace them. Backups made before the cleanup still hold the rows.
+
 ## [1.1.8] - 2026-12-28
 
 Security fixes in the MCP tool routes and the kill switch. Upgrade recommended.

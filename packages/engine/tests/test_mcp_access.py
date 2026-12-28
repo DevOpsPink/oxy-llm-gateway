@@ -503,7 +503,10 @@ KEY_BODY = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC"
     ({"pem": "-----BEGIN " + "PRIVATE KEY-----\n" + KEY_BODY + "\n"}, KEY_BODY),
     ({API_KEY: 1, "card": 4111111111111111}, API_KEY),
 ])
-async def test_a_refused_calls_row_holds_no_secret(db, parameters, secret):
+async def test_a_refused_calls_row_holds_no_secret(db, parameters, secret, monkeypatch):
+    # debug_full with the operator's switch is where a row keeps parameters at all
+    monkeypatch.setenv("OXY_DEBUG_FULL_LOGS", "true")
+    db.rows["organizations"] = [{"id": ORG, "status": "active", "privacy_mode": "debug_full"}]
     db.rows["tools"], db.rows["agent_sessions"] = [tool()], [session_row(status="killed")]
     await refused(call(SESSION, parameters=parameters), 410)
     [row] = blocked_rows(db)

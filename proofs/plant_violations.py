@@ -136,6 +136,16 @@ def _policies(texts):
 
 # name: proof that must fail, proofs to run, source edits (file, old, new), SQL (plant, undo), services to restart,
 # a compose file to lay over the stack's (PostgREST is recreated with it, and again without it afterwards)
+TOOL_LOG_RULE = "    if privacy_mode != \"debug_full\" or not _debug_full_allowed_env():\n"
+
+
+def _raw_row(arguments):
+    """A tool_call_logs row written past the one writer, arguments as they came."""
+    return ("await resources.supabase.table(\"tool_call_logs\").insert({\"organization_id\": organization_id, "
+            "\"tool_name\": \"planted\", \"input_parameters\": %s, \"status\": \"success\"}).execute()"
+            "  # PLANTED VIOLATION\n" % arguments)
+
+
 PLANTS = {
     "budget": {
         "proof": "budget", "run": "budget",
@@ -274,6 +284,38 @@ PLANTS = {
         "edits": [("routes/mcp.py",
                    "    if not tool.get(\"mcp_server_id\"):\n",
                    "    if True:  # PLANTED VIOLATION: the server's requirement and switch are not read\n")],
+    },
+    "toollog_mode": {
+        "proof": "toollog", "run": "toollog",
+        "edits": [("core/privacy_logging.py", TOOL_LOG_RULE, "    if False:  # PLANTED VIOLATION: every setting keeps them\n")],
+    },
+    "toollog_switch": {
+        "proof": "toollog", "run": "toollog",
+        "edits": [("core/privacy_logging.py", TOOL_LOG_RULE,
+                   "    if privacy_mode != \"debug_full\":  # PLANTED VIOLATION: the operator's switch is not read\n")],
+    },
+    # One per way the table is written: a row that goes round the one writer.
+    "toollog_model": {
+        "proof": "toollog", "run": "toollog",
+        "edits": [("routes/proxy.py", "                        # Log the tool call for audit\n",
+                   "                        " + _raw_row('tc.get("function", {}).get("arguments")')
+                   + "                        # Log the tool call for audit\n")],
+    },
+    "toollog_served": {
+        "proof": "toollog", "run": "toollog",
+        "edits": [("routes/mcp.py", "    # 7. Log tool call\n",
+                   "    " + _raw_row("invocation.parameters") + "    # 7. Log tool call\n")],
+    },
+    "toollog_refused": {
+        "proof": "toollog", "run": "toollog",
+        "edits": [("routes/mcp.py", "    await log_tool_call(\n        organization_id=organization_id,\n        session_id=own_session_id,\n",
+                   "    " + _raw_row("parameters")
+                   + "    await log_tool_call(\n        organization_id=organization_id,\n        session_id=own_session_id,\n")],
+    },
+    "toollog_decision": {
+        "proof": "toollog", "run": "toollog",
+        "edits": [("routes/mcp.py", "    approved = action.action == \"approve\"\n",
+                   "    " + _raw_row('approval.get("parameters")') + "    approved = action.action == \"approve\"\n")],
     },
     "tenancy": {
         "proof": "tenancy", "run": "tenancy",
