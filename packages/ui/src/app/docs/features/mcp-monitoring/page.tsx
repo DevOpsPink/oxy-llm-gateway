@@ -70,7 +70,7 @@ export default function MCPMonitoringDocs() {
               {[
                 'Record each executed or blocked call in the tool_call_logs table',
                 'Refuse (403) a call to a high- or critical-risk tool when DLP finds sensitive data in its parameters',
-                'Stop calls to tools marked requires_approval with a 202 and an approval request',
+                'Stop calls to tools marked requires_approval with a 202, and send one only after a person approved that exact call',
                 'Redact secrets that DLP finds in the tool output before returning it'
               ].map((item) => (
                 <li key={item} className="flex items-start gap-2 text-slate-600">
@@ -140,10 +140,12 @@ export default function MCPMonitoringDocs() {
             <p className="text-slate-600 mb-4">
               <code className="bg-slate-100 px-1.5 py-0.5 rounded text-sm">POST /v1/mcp/invoke</code> forwards
               <code> {'{"tool", "parameters"}'}</code> to the server&apos;s <code>/mcp/call</code>; a failed server call returns
-              502. A tool that needs approval answers 202 with an <code>approval_id</code>, which a member of the
-              organization can approve or reject with <code>POST /v1/mcp/approvals/{'{id}'}</code> within an hour.
-              Approving only records the decision: it does not run the call, and calling invoke again opens a new
-              approval request, so such a tool cannot run through invoke.
+              502. A tool that needs approval answers 202 with an <code>approval_id</code>. Within an hour, an owner or
+              admin of the organization who did not make the call approves or rejects it on the{' '}
+              <Link href="/dashboard/approvals" className="text-violet-600 hover:text-violet-700">approvals page</Link>{' '}
+              or with <code>POST /v1/mcp/approvals/{'{id}'}</code>. Approving sends nothing: the same invoke, sent
+              again within 10 minutes, runs once. Such a call names a running agent session
+              (<code>agent_session_id</code>), so the agent has its own account with the developer role.
             </p>
             <CodeBlock 
               language="json"

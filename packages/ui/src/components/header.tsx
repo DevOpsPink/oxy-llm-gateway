@@ -44,6 +44,7 @@ const APP_LINKS = [
   { href: '/dashboard/prompts', label: 'Prompts' },
   { href: '/dashboard/privacy', label: 'Privacy' },
   { href: '/dashboard/audit', label: 'Audit Log' },
+  { href: '/dashboard/approvals', label: 'Approvals' },
   { href: '/dashboard/setup', label: 'Setup' },
   { href: '/dashboard/api-keys', label: 'API Keys' },
   { href: '/dashboard/playground', label: 'Playground' },
