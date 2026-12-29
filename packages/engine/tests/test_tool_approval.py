@@ -13,6 +13,7 @@ import pytest
 from fastapi import BackgroundTasks, HTTPException
 
 import routes.mcp as mcp
+from routes.agents import get_session
 from core import resources
 from core.tool_approval import (MAX_REQUEST_BYTES, RequestTooLarge, approval_view, canonical_request,
                                 effective_status, request_body, shown)
@@ -418,3 +419,52 @@ def test_no_browser_role_writes_the_approvals():
     catch_all = schema.index("GRANT ALL ON ALL TABLES IN SCHEMA public")
     assert schema.index("REVOKE ALL ON TABLE tool_approvals FROM anon, authenticated;") > catch_all
     assert "tool_approvals FOR UPDATE" not in schema and "tool_approvals FOR INSERT WITH CHECK ((SELECT auth.jwt())" in schema
+
+
+# -------------------------------------------------------- a tool's name, where a person reads it
+NAMES = ["drop\u202eindex", "index` <https://example.com|Review Request>"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", NAMES)
+async def test_a_tool_name_is_plain_text_in_a_notification(db, monkeypatch, name):
+    posted = []
+
+    class Slack(ToolServer):
+        async def post(self, url, **kw):
+            posted.append(kw["json"]["text"])
+            return Answer({})
+
+    async def setting(organization_id, key):
+        return mcp.SLACK_PREFIX + "x"
+
+    monkeypatch.setattr(mcp.httpx, "AsyncClient", Slack)
+    monkeypatch.setattr(mcp, "_get_org_setting", setting)
+    # The engine has no address of the dashboard yet, so no Slack message goes out today.
+    monkeypatch.setattr(resources, "app_url", "https://dashboard.example.com", raising=False)
+    await mcp.send_approval_notification(ORG, APPROVAL, name, "high")
+
+    [row] = db.rows["notifications"]
+    [text] = posted
+    for said in (row["title"], row["message"], row["metadata"]["tool_name"], text):
+        assert "\u202e" not in said
+    # The one link and the one code span are the engine's own.
+    assert (text.count("<"), text.count(">"), text.count("`")) == (1, 1, 2)
+    assert text.endswith("/dashboard/approvals/%s|Review Request>" % APPROVAL)
+
+
+@pytest.mark.asyncio
+async def test_a_tool_name_is_shown_in_the_answer_to_a_decision(db):
+    db.answers["fn_decide_tool_approval"] = {"outcome": "decided", "status": "approved", "tool_name": NAMES[0]}
+    answer = await mcp.process_approval(APPROVAL, mcp.ApprovalAction(action="approve"), user_id=ADMIN)
+    assert answer["tool_name"] == "drop\\u202eindex"
+
+
+@pytest.mark.asyncio
+async def test_a_tool_name_is_shown_in_the_view_of_a_session(db):
+    members(db, (USER, ORG, "owner"))
+    session = session_row()
+    db.rows["agent_sessions"] = [session]
+    db.rows["tool_approvals"] = [request_row(tool_name=NAMES[0], agent_session_id=session["id"])]
+    view = await get_session(session["agent_id"], session["id"], auth=AUTH)
+    assert [a["tool_name"] for a in view["approvals"]] == ["drop\\u202eindex"]

@@ -29,7 +29,7 @@ import structlog
 from core import SUPABASE_KEY
 from core import log, resources, SUPABASE_URL
 from core.control import cache_agent_status, cache_org_status, mark_session_terminated
-from core.tool_approval import effective_status
+from core.tool_approval import effective_status, shown
 from dependencies import get_supabase_headers
 
 # ============================================================================
@@ -642,7 +642,7 @@ async def get_session(
         "approvals": [
             {
                 "id": row.get("id"),
-                "tool_name": row.get("tool_name"),
+                "tool_name": shown(row.get("tool_name")),
                 "status": effective_status(row),
                 "requested_by": row.get("requested_by"),
                 "created_at": row.get("created_at"),

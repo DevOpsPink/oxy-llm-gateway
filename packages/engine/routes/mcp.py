@@ -38,7 +38,8 @@ from security_utils import log_error_safe
 from core.audit import log_admin_event
 from core.redaction import WITHHELD, redact_value
 from core.tool_call_log import finish_tool_call_log, kept_parameters, write_tool_call_log
-from core.tool_approval import RequestTooLarge, approval_view, canonical_request, request_body
+from core.tool_approval import (RequestTooLarge, approval_view, canonical_request, request_body, shown,
+                                shown_in_slack)
 from core.control import ControlUnavailable, canonical_uuid, check_execution_allowed
 from core.outbound_url import OutboundURLRefused, check_outbound_url, joined
 from core.notify_channels import SLACK_PREFIX
@@ -220,21 +221,23 @@ async def send_approval_notification(
     3. Email (if configured)
     """
     try:
+        # The tool's server chose its name: a person reads it written as the call is.
+        name = shown(tool_name)
         # 1. Create in-app notification
         await resources.supabase.table("notifications").insert({
             "organization_id": organization_id,
             "type": "tool_approval_required",
-            "title": f"🛡️ Tool Approval Required: {tool_name}",
-            "message": f"A {risk_level}-risk tool '{tool_name}' needs approval before execution.",
+            "title": f"🛡️ Tool Approval Required: {name}",
+            "message": f"A {risk_level}-risk tool '{name}' needs approval before execution.",
             "action_url": f"/dashboard/approvals/{approval_id}",
             "priority": "high" if risk_level in ["high", "critical"] else "medium",
             "metadata": {
                 "approval_id": approval_id,
-                "tool_name": tool_name,
+                "tool_name": name,
                 "risk_level": risk_level
             }
         }).execute()
-        
+
         # 2. Send Slack notification (if webhook configured)
         slack_webhook = await _get_org_setting(organization_id, "slack_webhook_url")
         # Only Slack's own webhook host, as for the alert channels: this URL is
@@ -243,7 +246,7 @@ async def send_approval_notification(
             async with httpx.AsyncClient() as client:
                 await client.post(slack_webhook, json={
                     "text": f"🛡️ *Tool Approval Required*\n"
-                           f"Tool: `{tool_name}` ({risk_level} risk)\n"
+                           f"Tool: `{shown_in_slack(tool_name)}` ({risk_level} risk)\n"
                            f"<{resources.app_url}/dashboard/approvals/{approval_id}|Review Request>"
                 }, timeout=5.0)
         
@@ -1365,7 +1368,7 @@ async def process_approval(
         "success": True,
         "approval_id": approval_id,
         "status": result["status"],
-        "tool_name": result.get("tool_name"),
+        "tool_name": shown(result.get("tool_name")),
         "expires_at": result.get("expires_at"),
         "message": (
             "Approved. The call has not run: the same request runs once when it is sent again within 10 minutes."
