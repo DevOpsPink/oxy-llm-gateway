@@ -8,7 +8,7 @@ A tool that needs approval now runs: once, for the exact call a person approved.
 - A call to a tool that needs approval (`requires_approval` on the tool or its MCP server) answers 202 with an `approval_id`. Once an owner or admin of the organization approves it (`POST /v1/mcp/approvals/{id}`), the same `/v1/mcp/invoke` answers 200 and the tool gets the call. A changed parameter, a second use, a rejection or an expiry sends nothing.
 - Who decides: an owner or admin of that organization, signed in as a person, who did not make the call. API keys, the anon key and the service key are refused.
 - A request waits 1 hour; an approval has to be used within 10 minutes; a rejection holds for 1 hour; a session holds at most 20 waiting requests (429).
-- The tool call log has no row for a decision: `success` there means a call that was sent. The row of an approved call names who approved it, and a session's view lists `approvals` and `tool_calls` apart.
+- The tool call log has a row for a call that was sent or refused; the row of an approved call is written before it is sent and names who approved it. A session's view lists `approvals` and `tool_calls` apart.
 - A database trigger records every change of an approval requirement, also one made around the engine.
 - A new proof, `approval`, makes 17 proofs; 15 new planted violations make 57. 996 offline engine tests.
 
