@@ -87,7 +87,12 @@ export async function handleApiError(response: Response): Promise<string> {
       if (typeof errorData.detail === 'string') {
         errorMsg = errorData.detail
       } else if (Array.isArray(errorData.detail)) {
-        errorMsg = errorData.detail.map((e: any) => e.msg || JSON.stringify(e)).join(', ')
+        // A 422 lists the fields it refused: name each, after "body" or "query".
+        errorMsg = errorData.detail.map((e: any) => {
+          const field = Array.isArray(e.loc) ? e.loc.slice(1).join('.') : ''
+          const message = e.msg || JSON.stringify(e)
+          return field ? `${field}: ${message}` : message
+        }).join(', ')
       }
     } else if (errorData.error) {
       errorMsg = errorData.error
