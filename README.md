@@ -150,7 +150,7 @@ What the gateway does today (heuristic where noted, best-effort, no SLA); what i
 
 - **Budgets** — a spend cap per project, reserved atomically before a request reaches a provider and settled at the real cost after it; alerts at 80, 95 and 100%: by email through SendGrid when `EMAIL_ENABLED` and `SENDGRID_API_KEY` are set, and to the organization's Slack, Discord and Zapier webhooks enabled in its notification settings (tested against a recorded webhook, not a live workspace). Agents have budget fields in the schema, but the request path enforces the project's cap only
 - **Kill switch** — best-effort stop on agent sessions, blocks further requests. An MCP tool call is checked against it when the call names its session; a tool call without `agent_session_id` is not stopped, and neither is a call already sent
-- **Tool approvals** — a tool marked `requires_approval` runs only after an owner or admin of the organization approved that exact call, and once ([design and limits](docs/adr/0001-tool-approval.md)). Decisions are made through the API; the dashboard has no page for them yet
+- **Tool approvals** — a tool marked `requires_approval` runs only after an owner or admin of the organization approved that exact call, and once ([design and limits](docs/adr/0001-tool-approval.md)). Decisions are made on the Approvals page of the dashboard or through the API
 - **Loop detection** — heuristic detection of repeated/stuck agent calls
 - **Response caching** — deterministic requests (`temperature` 0) cached in Redis per organization for 7 days; a hit is still recorded and charged to the budget
 - **Cost optimizer** — heuristic recommendations (model switch, caching, throttling) based on recent request logs
