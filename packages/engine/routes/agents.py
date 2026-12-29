@@ -638,7 +638,7 @@ async def get_session(
 
     return {
         "session": result.data,
-        "tool_calls": tool_calls.data or [],
+        "tool_calls": [{**row, "tool_name": shown(row.get("tool_name"))} for row in tool_calls.data or []],
         "approvals": [
             {
                 "id": row.get("id"),

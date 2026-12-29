@@ -466,5 +466,7 @@ async def test_a_tool_name_is_shown_in_the_view_of_a_session(db):
     session = session_row()
     db.rows["agent_sessions"] = [session]
     db.rows["tool_approvals"] = [request_row(tool_name=NAMES[0], agent_session_id=session["id"])]
+    db.rows["tool_call_logs"] = [{"id": "call-1", "tool_name": NAMES[0], "agent_session_id": session["id"]}]
     view = await get_session(session["agent_id"], session["id"], auth=AUTH)
-    assert [a["tool_name"] for a in view["approvals"]] == ["drop\\u202eindex"]
+    for listed in (view["approvals"], view["tool_calls"]):
+        assert [row["tool_name"] for row in listed] == ["drop\\u202eindex"]
