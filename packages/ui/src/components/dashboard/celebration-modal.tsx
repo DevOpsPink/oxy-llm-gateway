@@ -140,7 +140,7 @@ export function CelebrationModal({ achievement, onClose }: CelebrationModalProps
   return (
     <Dialog open={isVisible} onOpenChange={() => {}}>
       <DialogContent 
-        className="max-w-md p-0 bg-slate-900 border-4 border-yellow-500/50 overflow-hidden shadow-2xl"
+        className="max-w-md p-0 bg-slate-900 text-white border-4 border-yellow-500/50 overflow-hidden shadow-2xl"
         showCloseButton={false}
       >
         <AnimatePresence mode="wait">

@@ -30,7 +30,6 @@ const eslintConfig = defineConfig([
       "src/app/page.tsx",
       "src/app/dashboard/page.tsx",
       "src/components/marketing/**",
-      "src/components/budget-oracle.tsx",
       "src/components/plan-limit-modal.tsx",
     ],
     rules: {

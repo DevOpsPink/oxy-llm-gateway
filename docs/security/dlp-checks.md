@@ -25,21 +25,17 @@ Email addresses are not checked, and neither is a short placeholder such as `sk-
 
 What the audit log keeps of arguments and results follows the privacy mode, not these checks: see `docs/security/privacy-modes.md`.
 
-## Modes
-- `off`: skip DLP scanning.
-- `log`: detect and log; request proceeds.
-- `block`: detect, log, and block with a structured error.
+## Mode
+The gateway blocks: a secret found in a request is detected, logged, and the request is refused with a structured error. There is no setting to turn the check off or to only log.
 
 ## How to configure
-- Org-level `dlp_mode` (off/log/block). Default is `block`.
+- There is nothing to configure for the check itself.
 - Ensure headers include session/agent IDs so blocks are attributed.
 - Combine with privacy modes and audit logging for traceability.
 
 ## How to verify quickly
-- Set `dlp_mode=block` for the org and send a prompt containing a fake secret of a real format, generated on the spot so no token-shaped string sits in a file: `python3 -c "import secrets, string; print('ghp_' + ''.join(secrets.choice(string.ascii_letters + string.digits) for _ in range(36)))"`. The README's Codespace requests do the same.
+- Send a prompt containing a fake secret of a real format, generated on the spot so no token-shaped string sits in a file: `python3 -c "import secrets, string; print('ghp_' + ''.join(secrets.choice(string.ascii_letters + string.digits) for _ in range(36)))"`. The README's Codespace requests do the same.
 - Expect HTTP 451 with error code `DLP_BLOCKED` and the pattern's name in the message; the request does not reach the provider.
-- Switch to `log` and confirm the request proceeds but a DLP event is logged.
-
 ## What this does NOT guarantee (best-effort, not an SLA)
 - No completeness guarantee; patterns are deterministic and limited; best-effort only.
 - No compliance certification; use as one layer of defense.

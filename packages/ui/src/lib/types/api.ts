@@ -86,9 +86,7 @@ export interface CreateCheckoutSessionResponse {
 
 /**
  * Subscription status response
- * Backend: billing.py:SubscriptionStatusResponse (line 118)
- * 
- * Also defined in hooks/use-subscription.ts:SubscriptionStatus (keep in sync)
+ * Backend: billing.py:SubscriptionStatusResponse (keep in sync)
  */
 export interface SubscriptionStatusResponse {
   has_subscription: boolean;

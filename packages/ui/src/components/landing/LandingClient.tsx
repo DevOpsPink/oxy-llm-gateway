@@ -321,7 +321,7 @@ const features: { icon: ComponentType<SVGProps<SVGSVGElement>>; title: string; b
   {
     icon: Shield,
     title: 'DLP and privacy modes',
-    body: 'Regex-based detection of cards, API-key-like strings, and emails before requests leave the gateway. Switch between zero-prompt, metadata-only, and debug logging.',
+    body: 'Regex-based detection of card-like numbers and API-key-like strings before requests leave the gateway. Switch between zero-prompt, metadata-only, and debug logging.',
   },
   {
     icon: Eye,

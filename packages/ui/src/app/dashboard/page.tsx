@@ -52,7 +52,6 @@ import { Decimal } from 'decimal.js'
 import { validateProjectName, validateBudget, sanitizeInput, safeErrorMessage } from '@/lib/utils'
 // framer-motion helpers for entrance animations
 import { FadeIn, SlideIn, StaggerContainer, StaggerItem, HoverScale } from '@/components/motion-wrapper'
-import { BudgetOracle } from '@/components/budget-oracle'
 import { CelebrationModal } from '@/components/dashboard/celebration-modal'
 import { useAchievements } from '@/hooks/useAchievements'
 import { CountUp, AnimatedCurrency } from '@/components/ui/count-up'
@@ -1360,37 +1359,26 @@ export default function DashboardPage() {
                 A descriptive name to identify this project (2-100 characters)
               </p>
             </div>
-            {/* Budget Oracle for NEW projects */}
-            {!currentProject && user?.email ? (
-              <BudgetOracle 
-                userEmail={user.email}
-                onBudgetSelect={(budget) => {
-                  setProjectBudget(budget.toString())
-                }}
-              />
-            ) : (
-              /* Traditional input for EDITING existing projects */
-              <div className="space-y-2">
-                <Label htmlFor="project-budget">Budget limit, total spend ($)</Label>
-                <div className="relative">
-                    <span className="absolute left-3 top-2.5 text-slate-500 pointer-events-none" aria-hidden="true">$</span>
-                    <Input
-                      id="project-budget"
-                      type="number"
-                      value={projectBudget}
-                      onChange={(e) => setProjectBudget(e.target.value)}
-                      className="pl-7"
-                      min="0.00"
-                      step="0.01"
-                      placeholder="0.00"
-                      aria-describedby="project-budget-help"
-                    />
-                </div>
-                <p id="project-budget-help" className="text-xs text-slate-500">
-                  The most this project can spend in total: nothing resets it. Use 0.00 for no cap. Once it is spent, requests are refused with 402 until you raise it.
-                </p>
+            <div className="space-y-2">
+              <Label htmlFor="project-budget">Budget limit, total spend ($)</Label>
+              <div className="relative">
+                  <span className="absolute left-3 top-2.5 text-slate-500 pointer-events-none" aria-hidden="true">$</span>
+                  <Input
+                    id="project-budget"
+                    type="number"
+                    value={projectBudget}
+                    onChange={(e) => setProjectBudget(e.target.value)}
+                    className="pl-7"
+                    min="0.00"
+                    step="0.01"
+                    placeholder="0.00"
+                    aria-describedby="project-budget-help"
+                  />
               </div>
-            )}
+              <p id="project-budget-help" className="text-xs text-slate-500">
+                The most this project can spend in total: nothing resets it. Use 0.00 for no cap. Once it is spent, requests are refused with 402 until you raise it.
+              </p>
+            </div>
           </div>
           <DialogFooter>
             <DialogClose asChild>

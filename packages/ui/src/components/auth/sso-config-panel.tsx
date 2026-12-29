@@ -15,6 +15,7 @@
 import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
+import { authenticatedFetch } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -88,17 +89,17 @@ export function SSOConfigPanel({ organizationId }: SSOConfigPanelProps) {
       // For now, we'll use a placeholder provider ID
       const tempProviderId = providerId || `saml-${domain.replace(/\./g, '-')}`
 
-      const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/auth/sso/configure`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${session.access_token}`,
-          'Content-Type': 'application/json'
+      const res = await authenticatedFetch(
+        `${process.env.NEXT_PUBLIC_API_URL}/auth/sso/configure`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            domain: domain,
+            provider_id: tempProviderId
+          })
         },
-        body: JSON.stringify({
-          domain: domain,
-          provider_id: tempProviderId
-        })
-      })
+        session.access_token
+      )
 
       const data = await res.json()
 

@@ -21,6 +21,16 @@ A tool that needs approval now runs: once, for the exact call a person approved.
 - A name already taken is answered 409 "Agent with this name already exists", not 500.
 - The agents page shows only what is recorded: the request, tool call, spend, budget and last-active figures nothing writes are gone. A paused agent offers Resume, deleting an agent asks first, and the dead "New Agent" button is removed.
 - The top menu scrolls on a narrow desktop window, and Approvals is visible at 1200 px.
+- Send Invitation on the Team page and configuring SSO in Settings reach the engine, which refused both.
+- A browser that had asked the engine nothing yet no longer has its first change refused, such as creating a project.
+- A test fails if the dashboard sends a request that changes something past its request helper, apart from Delete Account in Settings.
+- Text in dialogs, such as New Project, is readable: titles, labels and what you type were white on white.
+- The dialog that deletes an agent says what the logs keep of it.
+- The DLP document claims the one mode that exists (a finding blocks), and the landing page no longer says email addresses are detected.
+
+### Removed
+- The Budget Oracle in the New Project dialog. The engine has no route that answers it, so it showed the same built-in figures as a forecast. The budget is typed in, as when a project is edited.
+- Dashboard code that no page used: the tool marketplace and anomaly panels, the SSO login form, the install prompt, an image component, and the billing hook with its four server routes.
 
 ### Changed
 - A call that needs approval names a running agent session (`agent_session_id`); without one it is refused with 403. A call whose parameters the secret scan flags, or larger than 64 KB, is refused and not queued.

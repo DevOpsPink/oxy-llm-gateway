@@ -109,7 +109,7 @@ export function FirstRequestCeremony({ apiKey, onClose }: FirstRequestCeremonyPr
 
   return (
     <Dialog open={true} onOpenChange={() => !isExecuting && onClose()}>
-      <DialogContent className="max-w-3xl p-0 bg-slate-900 border-blue-500/30 overflow-hidden">
+      <DialogContent className="max-w-3xl p-0 bg-slate-900 text-white border-blue-500/30 overflow-hidden">
         <AnimatePresence mode="wait">
           {/* PHASE 1: IGNITION SEQUENCE */}
           {phase === 'ignition' && (

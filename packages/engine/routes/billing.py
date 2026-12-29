@@ -169,7 +169,7 @@ class CreateCheckoutSessionRequest(BaseModel):
 class SubscriptionStatusResponse(BaseModel):
     """
     Keep in sync with the frontend SubscriptionStatus interface.
-    Frontend: packages/ui/src/hooks/use-subscription.ts:SubscriptionStatus
+    Frontend: packages/ui/src/lib/types/api.ts:SubscriptionStatusResponse
     
     All fields are Optional to handle users without subscriptions gracefully.
     """
