@@ -17,7 +17,7 @@ A tool that needs approval now runs: once, for the exact call a person approved.
 ### Fixed
 - A tool's `usage_count` moves when its tool is called. The request to count it was never sent, and the error was dropped.
 - The dashboard can create an agent. The form sent no `project_id`, so the engine refused every submission. It now has two steps with only the fields the engine acts on, says what limits an agent, and names the field an error is about.
-- The buttons on the agents page work. Pause, resume, stop a session, stop all sessions and delete were refused by the engine.
+- The buttons on the agents page work. Pause, resume, stop a session, stop all sessions and delete were refused by the engine, and "Create Your First Agent" on an empty list did nothing.
 - A name already taken is answered 409 "Agent with this name already exists", not 500.
 - The agents page shows only what is recorded: the request, tool call, spend, budget and last-active figures nothing writes are gone. A paused agent offers Resume, deleting an agent asks first, and the dead "New Agent" button is removed.
 - The top menu scrolls on a narrow desktop window, and Approvals is visible at 1200 px.
