@@ -666,7 +666,7 @@ export function AgentDashboard({ onCreate }: { onCreate?: () => void }) {
         description={{
           session: 'This will immediately terminate the session. Any in-flight requests will be rejected.',
           all: 'This will immediately terminate ALL running sessions for this agent. This cannot be undone.',
-          delete: 'Running sessions are stopped, then the agent and its sessions are removed. Request and tool call logs stay. This cannot be undone.'
+          delete: 'Running sessions are stopped, then the agent and its sessions are removed. Request and tool call logs stay, but are no longer linked to the agent; a refused request keeps the agent ID its caller sent. This cannot be undone.'
         }[killDialog.type]}
         confirmLabel={killDialog.type === 'delete' ? 'Delete Agent' : 'Confirm Kill'}
       />
