@@ -678,7 +678,7 @@ async def register_mcp_server(
         pinned = await check_outbound_url(registration.server_url)
     except OutboundURLRefused as e:
         log.warning("mcp_server_url_refused", organization_id=organization_id, reason=str(e))
-        raise HTTPException(status_code=400, detail="MCP server URL not allowed: %s" % e)
+        raise HTTPException(status_code=400, detail="MCP server URL not allowed: %s" % e.told)
     
     # Validate MCP server is reachable
     try:
