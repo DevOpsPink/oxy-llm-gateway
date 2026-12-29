@@ -4,11 +4,11 @@ DLP checks run before provider calls to catch obvious secrets. They are regex-ba
 
 ## What we check
 The patterns in `DLP_PATTERNS` (`packages/engine/core.py`), and nothing else:
-- OpenAI keys (`sk-proj-` or `sk-` followed by 48 letters and digits) and Anthropic keys (`sk-ant-api03-` and 95 more characters)
+- OpenAI keys (`sk-` or `sk-proj-` followed by 48 letters and digits, and the longer `sk-proj-`, `sk-svcacct-` and `sk-admin-` keys) and Anthropic keys (`sk-ant-api03-` and 95 more characters)
 - AWS access key ids (`AKIA` and 16 more)
 - Stripe live secret keys (`sk_live_` and at least 24 more)
 - JWTs (three dot-separated base64url parts)
-- PEM private key headers (`-----BEGIN ... PRIVATE KEY-----`)
+- PEM and PGP private keys, from the `-----BEGIN ... PRIVATE KEY-----` line to its `END` line; an `END` line on its own is found too
 - GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` and 36 more, or `github_pat_`)
 - Slack tokens (`xox` followed by a type letter and a dash)
 - Google API keys (`AIza` and 35 more)
@@ -18,9 +18,10 @@ Email addresses are not checked, and neither is a short placeholder such as `sk-
 
 ## Where checks run
 - Pre-provider in `/v1/chat/completions` request path.
-- In a non-streaming answer, the arguments of the model's tool calls (first choice) are scanned; a secret found there is redacted in the answer.
+- In a non-streaming answer, the arguments of the model's tool calls, in every choice, are scanned; a secret found there is redacted in the answer.
 - A streamed answer is not checked before it reaches the caller. Its text is scanned after it has been sent, and a finding is only recorded; the arguments of its tool calls are not scanned at all.
-- MCP calls (`/v1/mcp/invoke`): parameters are scanned, and a secret in them blocks a high-risk or critical tool; a secret in a tool's output is redacted before it is returned.
+- MCP calls (`/v1/mcp/invoke`): parameters are scanned, and a secret in them blocks a high-risk or critical tool; a secret in a tool's output is redacted before it is returned, whatever JSON the output is. An answer that cannot be cleaned value by value (a key split over several values, for example), or cannot be sent back, is not returned at all: the caller gets `{"redacted": true}`, and the call is logged like any other.
+- In a tool's output and in the arguments of a model's tool call, secrets are replaced value by value, so the JSON stays JSON. A value that holds a private key is replaced as a whole.
 
 What the audit log keeps of arguments and results follows the privacy mode, not these checks: see `docs/security/privacy-modes.md`.
 
