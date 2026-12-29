@@ -38,13 +38,13 @@ const APP_LINKS = [
   { href: '/dashboard', label: 'Control Plane' },
   { href: '/dashboard/requests', label: 'Requests' },
   { href: '/dashboard/guardrails', label: 'Guardrails' },
+  { href: '/dashboard/approvals', label: 'Approvals' },
   { href: '/dashboard/intelligence', label: 'Intelligence' },
   { href: '/dashboard/optimizer', label: 'Optimizer' },
   { href: '/dashboard/attribution', label: 'Attribution' },
   { href: '/dashboard/prompts', label: 'Prompts' },
   { href: '/dashboard/privacy', label: 'Privacy' },
   { href: '/dashboard/audit', label: 'Audit Log' },
-  { href: '/dashboard/approvals', label: 'Approvals' },
   { href: '/dashboard/setup', label: 'Setup' },
   { href: '/dashboard/api-keys', label: 'API Keys' },
   { href: '/dashboard/playground', label: 'Playground' },
@@ -97,8 +97,8 @@ function NavLink({
     <Link 
       href={href} 
       className={`
-        relative text-sm font-medium transition-all duration-200 group px-4 py-2 rounded-lg
-        ${isActive 
+        relative shrink-0 whitespace-nowrap text-sm font-medium transition-all duration-200 group px-4 py-2 rounded-lg
+        ${isActive
           ? isDark ? 'text-white bg-white/10' : 'text-slate-900 bg-slate-100'
           : isDark ? 'text-white/60 hover:text-white hover:bg-white/5' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
         }
@@ -219,8 +219,14 @@ export function Header({ user, title, children, marketingMode, activeSection, va
           </Link>
           
           {/* Desktop Navigation */}
-          <div className="hidden md:flex items-center gap-1 absolute left-1/2 -translate-x-1/2">
-            {children || dedupedNavLinks.map(link => (
+          {/* The app's links are wider than any screen: they scroll between the logo and the button,
+              and fade at the right edge to show that there is more. */}
+          <div className={`hidden md:flex items-center gap-1 ${
+            isMarketingPage
+              ? 'absolute left-1/2 -translate-x-1/2'
+              : 'flex-1 min-w-0 mx-4 pr-8 overflow-x-auto [mask-image:linear-gradient(to_right,black_calc(100%-2rem),transparent)]'
+          }`}>
+            {children ||dedupedNavLinks.map(link => (
               <NavLink 
                 key={link.href} 
                 href={link.href}

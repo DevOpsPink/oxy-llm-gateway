@@ -96,7 +96,7 @@ function AgentsPageInner() {
         </div>
         
         {/* Dashboard */}
-        <AgentDashboard />
+        <AgentDashboard onCreate={() => setShowWizard(true)} />
         
         {/* Creation Wizard Dialog */}
         <Dialog open={showWizard} onOpenChange={setShowWizard}>

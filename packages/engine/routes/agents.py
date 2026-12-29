@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+import httpx
 import structlog
 
 from core import SUPABASE_KEY
@@ -288,7 +289,8 @@ async def create_agent(
         return {"success": True, "agent": result.data[0]}
         
     except Exception as e:
-        if "unique constraint" in str(e).lower():
+        # The database client raises the 409 without the database's words; 23505 is a name already taken.
+        if isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 409 and '"23505"' in e.response.text:
             raise HTTPException(status_code=409, detail="Agent with this name already exists")
         log.error("agent_create_failed", error=str(e)[:200])
         raise HTTPException(status_code=500, detail="Failed to create agent")

@@ -11,8 +11,7 @@
  * - Session monitoring
  * - Tool call history
  * - Kill switch
- * - Budget tracking
- * 
+ *
  */
 
 import React, { useState, useEffect, useCallback } from 'react'
@@ -27,9 +26,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
-  Zap,
   Shield,
-  DollarSign,
   RefreshCw,
   ChevronRight,
   Terminal,
@@ -40,7 +37,6 @@ import {
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import { Progress } from '@/components/ui/progress'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -58,6 +54,7 @@ import {
 } from '@/components/ui/dialog'
 import { toast } from 'sonner'
 import { createClient } from '@/lib/supabase/client'
+import { authenticatedFetch } from '@/lib/api'
 
 // ============================================================================
 // API HELPER
@@ -75,15 +72,9 @@ async function apiRequest(
     
     const apiUrl = process.env.NEXT_PUBLIC_API_URL
     if (!apiUrl) return null
-    
-    return await fetch(`${apiUrl}${path}`, {
-      ...options,
-      headers: {
-        'Authorization': `Bearer ${session.access_token}`,
-        'Content-Type': 'application/json',
-        ...options.headers,
-      }
-    })
+
+    // Every request that changes something needs the header this adds; the engine refuses it without.
+    return await authenticatedFetch(`${apiUrl}${path}`, options, session.access_token)
   } catch {
     return null
   }
@@ -98,13 +89,7 @@ interface Agent {
   name: string
   description?: string
   agent_type: string
-  default_model: string
-  status: 'active' | 'paused' | 'disabled' | 'archived'
-  budget_limit: number
-  current_spend: number
-  total_requests: number
-  total_tool_calls: number
-  last_active_at?: string
+  status: 'active' | 'suspended' | 'disabled'
   created_at: string
 }
 
@@ -115,10 +100,6 @@ interface Session {
   status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled' | 'timeout' | 'killed'
   started_at: string
   ended_at?: string
-  total_requests: number
-  total_tokens: number
-  total_cost: number
-  total_tool_calls: number
   error_message?: string
 }
 
@@ -139,7 +120,7 @@ const StatusBadge = ({ status }: { status: string }) => {
   const statusConfig: Record<string, { color: string; icon: React.ReactNode }> = {
     active: { color: 'bg-emerald-500', icon: <CheckCircle2 className="h-3 w-3" /> },
     running: { color: 'bg-emerald-500 animate-pulse', icon: <Activity className="h-3 w-3" /> },
-    paused: { color: 'bg-amber-500', icon: <Pause className="h-3 w-3" /> },
+    suspended: { color: 'bg-amber-500', icon: <Pause className="h-3 w-3" /> },
     disabled: { color: 'bg-slate-400', icon: <XCircle className="h-3 w-3" /> },
     completed: { color: 'bg-blue-500', icon: <CheckCircle2 className="h-3 w-3" /> },
     failed: { color: 'bg-red-500', icon: <XCircle className="h-3 w-3" /> },
@@ -177,12 +158,6 @@ const AgentCard = ({
   onDelete: (id: string) => void
   onSelect: (agent: Agent) => void
 }) => {
-  const budgetPercent = agent.budget_limit > 0 
-    ? (agent.current_spend / agent.budget_limit) * 100 
-    : 0
-  
-  const isOverBudget = budgetPercent > 90
-  
   return (
     <motion.div
       initial={{ opacity: 0, y: 20 }}
@@ -195,7 +170,6 @@ const AgentCard = ({
       <Card className={`
         border transition-all duration-200
         ${agent.status === 'active' ? 'border-emerald-200 hover:border-emerald-400' : 'border-slate-200'}
-        ${isOverBudget ? 'border-red-300 bg-red-50/50' : ''}
       `}>
         <CardHeader className="pb-2">
           <div className="flex items-start justify-between">
@@ -209,7 +183,7 @@ const AgentCard = ({
               <div>
                 <CardTitle className="text-lg">{agent.name}</CardTitle>
                 <CardDescription className="text-xs">
-                  {agent.agent_type} • {agent.default_model}
+                  {agent.agent_type}
                 </CardDescription>
               </div>
             </div>
@@ -229,7 +203,7 @@ const AgentCard = ({
                       <Pause className="h-4 w-4 mr-2" />
                       Pause Agent
                     </DropdownMenuItem>
-                  ) : agent.status === 'paused' ? (
+                  ) : agent.status === 'suspended' ? (
                     <DropdownMenuItem onClick={(e) => { e.stopPropagation(); onResume(agent.id); }}>
                       <Play className="h-4 w-4 mr-2" />
                       Resume Agent
@@ -259,48 +233,11 @@ const AgentCard = ({
           </div>
         </CardHeader>
         
-        <CardContent className="pt-2">
-          {/* Stats Row */}
-          <div className="grid grid-cols-3 gap-4 mb-4">
-            <div className="text-center">
-              <p className="text-2xl font-bold text-slate-900">{agent.total_requests.toLocaleString()}</p>
-              <p className="text-xs text-slate-500">Requests</p>
-            </div>
-            <div className="text-center">
-              <p className="text-2xl font-bold text-slate-900">{agent.total_tool_calls.toLocaleString()}</p>
-              <p className="text-xs text-slate-500">Tool Calls</p>
-            </div>
-            <div className="text-center">
-              <p className={`text-2xl font-bold ${isOverBudget ? 'text-red-600' : 'text-slate-900'}`}>
-                ${agent.current_spend.toFixed(2)}
-              </p>
-              <p className="text-xs text-slate-500">Spent</p>
-            </div>
-          </div>
-          
-          {/* Budget Bar */}
-          {agent.budget_limit > 0 && (
-            <div className="space-y-1">
-              <div className="flex justify-between text-xs">
-                <span className="text-slate-500">Budget Usage</span>
-                <span className={isOverBudget ? 'text-red-600 font-medium' : 'text-slate-600'}>
-                  ${agent.current_spend.toFixed(2)} / ${agent.budget_limit.toFixed(2)}
-                </span>
-              </div>
-              <Progress 
-                value={Math.min(budgetPercent, 100)} 
-                className={`h-2 ${isOverBudget ? '[&>div]:bg-red-500' : ''}`}
-              />
-            </div>
-          )}
-          
-          {/* Last Active */}
-          {agent.last_active_at && (
-            <p className="text-xs text-slate-500 mt-3">
-              Last active: {new Date(agent.last_active_at).toLocaleString()}
-            </p>
-          )}
-        </CardContent>
+        {agent.description && (
+          <CardContent className="pt-2">
+            <p className="text-sm text-slate-500 line-clamp-3">{agent.description}</p>
+          </CardContent>
+        )}
       </Card>
     </motion.div>
   )
@@ -342,13 +279,7 @@ const SessionCard = ({
         
         <div>
           <p className="font-medium text-sm">{session.name || `Session ${session.id.slice(0, 8)}`}</p>
-          <div className="flex items-center gap-2 text-xs text-slate-500">
-            <span>{session.session_type}</span>
-            <span>•</span>
-            <span>{session.total_requests} requests</span>
-            <span>•</span>
-            <span>${session.total_cost.toFixed(4)}</span>
-          </div>
+          <p className="text-xs text-slate-500">{session.session_type}</p>
         </div>
       </div>
       
@@ -382,13 +313,15 @@ const KillDialog = ({
   onClose,
   onConfirm,
   title,
-  description
+  description,
+  confirmLabel
 }: {
   open: boolean
   onClose: () => void
   onConfirm: () => void
   title: string
   description: string
+  confirmLabel: string
 }) => {
   return (
     <Dialog open={open} onOpenChange={onClose}>
@@ -406,7 +339,7 @@ const KillDialog = ({
           <Button variant="outline" onClick={onClose}>Cancel</Button>
           <Button variant="destructive" onClick={onConfirm}>
             <Square className="h-4 w-4 mr-2" />
-            Confirm Kill
+            {confirmLabel}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -418,14 +351,14 @@ const KillDialog = ({
 // MAIN DASHBOARD
 // ============================================================================
 
-export function AgentDashboard() {
+export function AgentDashboard({ onCreate }: { onCreate?: () => void }) {
   const [agents, setAgents] = useState<Agent[]>([])
   const [sessions, setSessions] = useState<Session[]>([])
   const [selectedAgent, setSelectedAgent] = useState<Agent | null>(null)
   const [loading, setLoading] = useState(true)
   const [killDialog, setKillDialog] = useState<{
     open: boolean
-    type: 'session' | 'all'
+    type: 'session' | 'all' | 'delete'
     targetId: string
     agentId?: string
   }>({ open: false, type: 'session', targetId: '' })
@@ -595,15 +528,11 @@ export function AgentDashboard() {
             <RefreshCw className="h-4 w-4 mr-2" />
             Refresh
           </Button>
-          <Button className="bg-linear-to-r from-violet-600 to-blue-600">
-            <Bot className="h-4 w-4 mr-2" />
-            New Agent
-          </Button>
         </div>
       </div>
       
       {/* Stats Overview */}
-      <div className="grid grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 gap-4">
         <Card>
           <CardContent className="pt-4">
             <div className="flex items-center gap-3">
@@ -633,38 +562,6 @@ export function AgentDashboard() {
             </div>
           </CardContent>
         </Card>
-        
-        <Card>
-          <CardContent className="pt-4">
-            <div className="flex items-center gap-3">
-              <div className="p-2 bg-blue-100 rounded-lg">
-                <Zap className="h-5 w-5 text-blue-600" />
-              </div>
-              <div>
-                <p className="text-2xl font-bold">
-                  {agents.reduce((sum, a) => sum + a.total_requests, 0).toLocaleString()}
-                </p>
-                <p className="text-xs text-slate-500">Total Requests</p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-        
-        <Card>
-          <CardContent className="pt-4">
-            <div className="flex items-center gap-3">
-              <div className="p-2 bg-amber-100 rounded-lg">
-                <DollarSign className="h-5 w-5 text-amber-600" />
-              </div>
-              <div>
-                <p className="text-2xl font-bold">
-                  ${agents.reduce((sum, a) => sum + a.current_spend, 0).toFixed(2)}
-                </p>
-                <p className="text-xs text-slate-500">Total Spend</p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
       </div>
       
       {/* Agents Grid + Session Panel */}
@@ -678,9 +575,11 @@ export function AgentDashboard() {
               <CardContent className="text-center">
                 <Bot className="h-12 w-12 text-slate-300 mx-auto mb-4" />
                 <p className="text-slate-600 mb-4">No agents yet</p>
-                <Button className="bg-linear-to-r from-violet-600 to-blue-600">
-                  Create Your First Agent
-                </Button>
+                {onCreate && (
+                  <Button onClick={onCreate} className="bg-linear-to-r from-violet-600 to-blue-600">
+                    Create Your First Agent
+                  </Button>
+                )}
               </CardContent>
             </Card>
           ) : (
@@ -697,7 +596,7 @@ export function AgentDashboard() {
                       type: 'all', 
                       targetId: id 
                     })}
-                    onDelete={handleDelete}
+                    onDelete={(id) => setKillDialog({ open: true, type: 'delete', targetId: id })}
                     onSelect={setSelectedAgent}
                   />
                 ))}
@@ -756,17 +655,20 @@ export function AgentDashboard() {
         onConfirm={() => {
           if (killDialog.type === 'session') {
             handleKillSession(killDialog.targetId)
+          } else if (killDialog.type === 'delete') {
+            handleDelete(killDialog.targetId)
           } else {
             handleKillAll(killDialog.targetId)
           }
           setKillDialog({ ...killDialog, open: false })
         }}
-        title={killDialog.type === 'session' ? 'Kill Session?' : 'Kill All Sessions?'}
-        description={
-          killDialog.type === 'session'
-            ? 'This will immediately terminate the session. Any in-flight requests will be rejected.'
-            : 'This will immediately terminate ALL running sessions for this agent. This cannot be undone.'
-        }
+        title={{ session: 'Kill Session?', all: 'Kill All Sessions?', delete: 'Delete Agent?' }[killDialog.type]}
+        description={{
+          session: 'This will immediately terminate the session. Any in-flight requests will be rejected.',
+          all: 'This will immediately terminate ALL running sessions for this agent. This cannot be undone.',
+          delete: 'Running sessions are stopped, then the agent and its sessions are removed. Request and tool call logs stay. This cannot be undone.'
+        }[killDialog.type]}
+        confirmLabel={killDialog.type === 'delete' ? 'Delete Agent' : 'Confirm Kill'}
       />
     </div>
   )
