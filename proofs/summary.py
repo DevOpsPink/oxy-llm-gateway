@@ -62,6 +62,11 @@ def rows(r, plants):
                      % (len(refused), sum(1 for v in refused.values() if v.get("status") == v.get("expected")),
                         sum(1 for v in refused.values() if v.get("reached_tool")), len(served),
                         sum(1 for v in served.values() if v.get("status") == 200 and v.get("reached_tool"))), x["ok"]))
+    if "toolanswers" in r:
+        x = r["toolanswers"]
+        rows.append(("toolanswers", "Tool answers", "%s answers of an MCP tool carrying %s secret types, as JSON of every shape: %s came back with the secret, %s calls failed, %s rows in the tool call log"
+                     % (x.get("answers"), x.get("secret_types"), len(x.get("came_back_with_the_secret") or []),
+                        len(x.get("calls_that_failed") or []), x.get("tool_call_log_rows")), x["ok"]))
     if "toollog" in r:
         x = r["toollog"]
         settings = (x.get("settings") or {}).values()

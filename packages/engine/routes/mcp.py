@@ -35,6 +35,7 @@ from core import SUPABASE_KEY
 from core import log, resources, SUPABASE_URL, DLP_PATTERNS
 from dependencies import get_supabase_headers, load_org_privacy_mode, require_org_admin
 from security_utils import log_error_safe
+from core.redaction import WITHHELD, redact_value
 from core.tool_call_log import write_tool_call_log
 from core.control import ControlUnavailable, canonical_uuid, check_execution_allowed
 from core.outbound_url import OutboundURLRefused, check_outbound_url, joined
@@ -981,22 +982,26 @@ async def invoke_tool(
     output_threats = []
     
     if output and status == "success":
-        output_str = json.dumps(output) if isinstance(output, dict) else str(output)
-        output_scan = scan_for_secrets(output_str)
-        
-        if output_scan["threat_detected"]:
-            log.warning("dlp_tool_output_threat",
-                       tool_name=invocation.tool_name,
-                       threats=output_scan["details"])
-            output_threats = output_scan["details"]
-            
-            # Redact secrets from output
-            if isinstance(output, dict):
-                output = json.loads(redact_secrets(json.dumps(output)))
-            elif isinstance(output, str):
-                output = redact_secrets(output)
-            
-            was_redacted = True
+        try:
+            output_str = output if isinstance(output, str) else json.dumps(output)
+            output_scan = scan_for_secrets(output_str)
+
+            if output_scan["threat_detected"]:
+                log.warning("dlp_tool_output_threat",
+                           tool_name=invocation.tool_name,
+                           threats=output_scan["details"])
+                output_threats = output_scan["details"]
+                
+                # Redact secrets from output
+                output = redact_value(output)
+
+                was_redacted = True
+        except Exception as e:
+            # The tool has run. An answer that cannot be searched is not returned, and the
+            # call is logged like any other.
+            log.error("dlp_tool_output_unsearchable",
+                      tool_name=invocation.tool_name, error=type(e).__name__)
+            output, was_redacted = dict(WITHHELD), True
     
     # 6. Increment usage count
     try:
@@ -1008,8 +1013,9 @@ async def invoke_tool(
         pass  # Non-critical
     
     # 7. Log tool call
-    bt.add_task(
-        log_tool_call,
+    # A call that ran is logged before the answer is built: the tool has run, and an answer
+    # that cannot be sent must not take its row with it.
+    row = dict(
         organization_id=organization_id,
         session_id=session_id,
         tool_name=invocation.tool_name,
@@ -1026,6 +1032,10 @@ async def invoke_tool(
         status=status,
         error_message=error_message
     )
+    if status == "success":
+        await log_tool_call(**row)
+    else:
+        bt.add_task(log_tool_call, **row)
     
     log.info("tool_invocation_complete",
              tool_name=invocation.tool_name,

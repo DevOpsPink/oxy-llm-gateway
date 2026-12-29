@@ -30,6 +30,10 @@ script exits non-zero.
   mcp_public    a browser role may mark its organization's tool public (1.1.7's policies)
   mcp_session   a tool call does not look at the agent session
   mcp_server    a tool call does not read its MCP server's requirement or switch
+  toolanswers_shape   only a tool's answer that is an object is cleaned
+  toolanswers_key     only the key block is replaced, not the value that holds it
+  toolanswers_escape  a key after a JSON escape is taken for the tail of a word
+  toolanswers_arguments  a secret in a tool call's arguments is found and returned
   tenancy       agent and session headers are not checked against the key's organization
   revoke        revoking a key leaves its cached record in Redis
   failclosed    with Redis down, the budget check and the kill check fail open
@@ -316,6 +320,27 @@ PLANTS = {
         "proof": "toollog", "run": "toollog",
         "edits": [("routes/mcp.py", "    approved = action.action == \"approve\"\n",
                    "    " + _raw_row('approval.get("parameters")') + "    approved = action.action == \"approve\"\n")],
+    },
+    "toolanswers_shape": {
+        "proof": "toolanswers", "run": "toolanswers",
+        "edits": [("routes/mcp.py", "                output = redact_value(output)\n",
+                   "                if isinstance(output, dict):  # PLANTED VIOLATION: only an object is cleaned\n"
+                   "                    output = redact_value(output)\n")],
+    },
+    "toolanswers_key": {
+        "proof": "toolanswers", "run": "toolanswers",
+        "edits": [("core/redaction.py", "    if _KEY_LINES.search(text):  # the whole value",
+                   "    if False:  # PLANTED VIOLATION: only the key block goes, not the value")],
+    },
+    "toolanswers_escape": {
+        "proof": "toolanswers", "run": "toolanswers",
+        "edits": [("core.py", r"""r'sk-(?:(?<![A-Za-z0-9]sk-)|(?<=\\[nrtbf]sk-)|(?<=\\u[0-9a-fA-F]{4}sk-))'""",
+                   r"""r'sk-(?<![A-Za-z0-9]sk-)'  # PLANTED VIOLATION: the letter of an escape counts""")],
+    },
+    "toolanswers_arguments": {
+        "proof": "toolanswers", "run": "toolanswers",
+        "edits": [("routes/proxy.py", "                    redact_call_arguments(response_data)\n",
+                   "                    pass  # PLANTED VIOLATION: found, and returned as it was\n")],
     },
     "tenancy": {
         "proof": "tenancy", "run": "tenancy",

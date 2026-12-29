@@ -249,7 +249,15 @@ EMAIL_PATTERN = r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,25
 # DLP: Data Loss Prevention patterns
 # These patterns detect sensitive data that should not be sent to LLMs
 DLP_PATTERNS = {
-    "openai_key": r'sk-proj-[a-zA-Z0-9]{48}|sk-[a-zA-Z0-9]{48}',
+    # The long formats first, whole. Their prefixes and alphabet ('_' and '-' too) are those
+    # of the openai-api-key rule in gitleaks (config/gitleaks.toml); that rule also asks for
+    # a marker inside the key and exact lengths, which are not asked for here, so that a
+    # changed layout is still found. The prefix must not be the tail of a word
+    # ("task-admin-..."), but the letter of a JSON escape is no word: written JSON has
+    # "\nsk-" for a key on a new line. The 48-character forms take what is glued on.
+    "openai_key": (r'sk-(?:(?<![A-Za-z0-9]sk-)|(?<=\\[nrtbf]sk-)|(?<=\\u[0-9a-fA-F]{4}sk-))'
+                   r'(?:proj|svcacct|admin)-[A-Za-z0-9_-]{40,}'
+                   r'|sk-proj-[a-zA-Z0-9]{48}[A-Za-z0-9_-]*|sk-[a-zA-Z0-9]{48}[A-Za-z0-9_-]*'),
     "anthropic_key": r'sk-ant-api03-[a-zA-Z0-9_-]{95}',
     "aws_key": r'AKIA[0-9A-Z]{16}',
     "stripe_key": r'sk_live_[a-zA-Z0-9]{24,}',
@@ -258,7 +266,13 @@ DLP_PATTERNS = {
     # other characters is still found. Unanchored, 'eyJ' * n was quadratic
     # (tests/test_dlp_linear.py).
     "jwt": r'(?<![a-zA-Z0-9_-])(?=[a-zA-Z0-9_-]*?eyJ[a-zA-Z0-9_-]{10})[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}',
-    "private_key": r'-----BEGIN (RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----',
+    # The whole block, so that replacing it leaves nothing of the key. Without an END line,
+    # what follows in a key's own alphabet. Stopping at the next BEGIN keeps the scan linear.
+    # An END line on its own is the tail of a key.
+    "private_key": (r'-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----'
+                    r'(?:(?:(?!-----BEGIN )[\s\S])*?-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----'
+                    r'|[A-Za-z0-9+/=\\\s:,.\-]*)'
+                    r'|-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----'),
     "github_token": r'gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,}',
     "slack_token": r'xox[abposr]-[A-Za-z0-9-]{10,}',
     "google_api_key": r'AIza[0-9A-Za-z_-]{35}',

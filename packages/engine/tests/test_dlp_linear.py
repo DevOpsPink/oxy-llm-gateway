@@ -23,6 +23,8 @@ from routes.proxy import redact_secrets, scan_content_for_dlp_threats, scan_for_
 
 N = 100_000
 LIMIT_S = 0.5
+# A key block's first line, put together at run time as the other token shapes are.
+KEY_HEADER = "-----%s PRIVATE KEY-----" % "BEGIN"
 
 HOSTILE = {
     "a run of '%' (email)": "%" * N,
@@ -31,6 +33,10 @@ HOSTILE = {
     "an @ before a long domain without a dot": "a@" + "b" * N,
     "many @ in a row": "a@" * (N // 2),
     "eyJ runs split by dots": ("eyJ" * 50 + ".") * (N // 151),
+    "many key headers": (KEY_HEADER + "(") * (N // 28),
+    "a key header and no end": KEY_HEADER + "a " * (N // 2),
+    "a run of '-----BEGIN '": "-----BEGIN " * (N // 11),
+    "a run of 'sk-proj-'": "sk-proj-" * (N // 8),
 }
 
 

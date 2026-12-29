@@ -32,6 +32,7 @@ really costs equals the money the gateway set aside for it. A small delay
 (DELAY_MS) keeps concurrent requests in flight together.
 """
 
+import base64
 import json
 import os
 import re
@@ -53,6 +54,7 @@ QUIET = ("/_stats", "/_requests", "/_gemini", "/_hits", "/_reset", "/", "/health
 GEMINI = re.compile(r"^/v1beta/models/[^/:?]+:(generateContent|streamGenerateContent)$")
 TOOL = re.compile(r"\[tool:([^\[\]]{1,200})\]")  # bounded: a prompt is the caller's text
 TOOL_KEY = "sk-" + "a" * 48
+ARGS = re.compile(r"\[args:([A-Za-z0-9+/=]{1,20000})\]")  # arguments of the caller's choosing
 
 
 def _prompt(body):
@@ -63,13 +65,17 @@ def _prompt(body):
 
 
 def _tool_call(body):
-    """The tool call a prompt asks the model to make, else None. Its arguments carry the text
-    the prompt names and a key-shaped string of the fake's own, which the gateway's scan of
-    tool arguments finds; the key is never in the prompt."""
-    found = TOOL.search(_prompt(body))
-    if not found:
+    """The tool call a prompt asks the model to make, else None. Its arguments are the JSON
+    the prompt carries after args:, or the text it names after tool: and a key-shaped string
+    of the fake's own, which the gateway's scan of tool arguments finds; the key is never in
+    the prompt."""
+    asked, found = ARGS.search(_prompt(body)), TOOL.search(_prompt(body))
+    if asked:  # in base64, so that the scan of the request lets it through
+        arguments = base64.b64decode(asked.group(1)).decode()
+    elif found:
+        arguments = json.dumps({"note": found.group(1), "key": TOOL_KEY})
+    else:
         return None
-    arguments = json.dumps({"note": found.group(1), "key": TOOL_KEY})
     return {"id": "call_fake", "type": "function", "function": {"name": "proof_tool", "arguments": arguments}}
 
 
@@ -178,6 +184,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/mcp/call":
             answer = {"result": "ok", "tool": body.get("tool")}
             parameters = body.get("parameters") or {}
+            if "answer" in parameters:  # a tool that answers with the JSON the call asks for
+                return self._send(200, parameters["answer"])
             if "echo" in parameters:  # a tool whose result carries the caller's own text
                 answer["echoed"] = parameters["echo"]
             return self._send(200, answer)
