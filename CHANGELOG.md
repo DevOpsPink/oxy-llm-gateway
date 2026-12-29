@@ -1,5 +1,36 @@
 # Changelog
 
+## [Unreleased]
+
+A tool that needs approval now runs: once, for the exact call a person approved. Design and limits: `docs/adr/0001-tool-approval.md`.
+
+### Added
+- A call to a tool that needs approval (`requires_approval` on the tool or its MCP server) answers 202 with an `approval_id`. Once an owner or admin of the organization approves it (`POST /v1/mcp/approvals/{id}`), the same `/v1/mcp/invoke` answers 200 and the tool gets the call. A changed parameter, a second use, a rejection or an expiry sends nothing.
+- The dashboard lists the requests at `/dashboard/approvals` and shows each exact call with the decision and what became of it.
+- Who decides: an owner or admin of that organization, signed in as a person, who did not make the call. API keys, the anon key and the service key are refused.
+- A request waits 1 hour; an approval has to be used within 10 minutes; a rejection holds for 1 hour; a session holds at most 20 waiting requests (429).
+- The tool call log has a row for a call that was sent or refused; the row of an approved call is written before it is sent and names who approved it. A session's view lists `approvals` and `tool_calls` apart.
+- A database trigger records every change of an approval requirement, also one made around the engine.
+- A new proof, `approval`, makes 17 proofs; 15 new planted violations make 57. 999 offline engine tests.
+
+### Changed
+- A call that needs approval names a running agent session (`agent_session_id`); without one it is refused with 403. A call whose parameters the secret scan flags, or larger than 64 KB, is refused and not queued.
+- Listing approval requests is for owners and admins; one request can also be read by the user who made the call.
+- What a refused server registration and a failed or refused tool call say names no address; the engine's log keeps it.
+
+### Upgrading
+
+Run `db/upgrade-1.2.0.sql` before the new engine starts (a database older than 1.1.8 runs the earlier scripts first):
+
+```bash
+docker compose stop
+docker compose up -d postgres
+docker compose exec -T postgres psql -U postgres -d oxy -v ON_ERROR_STOP=1 < db/upgrade-1.2.0.sql
+docker compose up -d --build
+```
+
+The script adds columns to `tool_approvals`, three functions and two triggers, takes the browser roles' write access to that table away, and can run twice. On a database you do not run yourself, such as a hosted Supabase project, run it in its SQL editor as the owner role. A request that was waiting when you upgrade runs nothing: the agent calls again. An agent that calls such a tool needs its own account with the `developer` role, so a single operator needs two accounts.
+
 ## [1.1.11] - 2026-12-29
 
 A security fix: a secret could still reach the caller in what the gateway returns. Upgrade recommended. 1.1.10 and earlier are affected.

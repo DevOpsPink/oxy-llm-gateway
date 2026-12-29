@@ -30,6 +30,21 @@ script exits non-zero.
   mcp_public    a browser role may mark its organization's tool public (1.1.7's policies)
   mcp_session   a tool call does not look at the agent session
   mcp_server    a tool call does not read its MCP server's requirement or switch
+  approval_skip       a call that needs a person is sent without one
+  approval_other_org  the decider's role is read in whichever organization gives the most
+  approval_role       any member of the organization decides
+  approval_own        the person who made the call decides it
+  approval_key        an API key passes for a signed-in person
+  approval_write      a browser role may write the approvals table
+  approval_reuse      an approval is not spent by the call it releases
+  approval_changed    an approval releases a call with other parameters
+  approval_rejected   a rejection is forgotten: the same call is asked again
+  approval_expiry     an approval does not expire
+  approval_server     a disabled server does not stop an approved call
+  approval_kill       a killed session's approved call runs
+  approval_limit      a session may queue any number of requests
+  approval_record     the call's row does not name who approved it
+  approval_trigger    a requirement changed around the engine leaves no record
   toolanswers_shape   only a tool's answer that is an object is cleaned
   toolanswers_key     only the key block is replaced, not the value that holds it
   toolanswers_escape  a key after a JSON escape is taken for the tail of a word
@@ -136,6 +151,21 @@ assert all("is_public IS NOT TRUE" in p for p in TOOL_POLICIES), "the public-too
 
 def _policies(texts):
     return " ".join("DROP POLICY %s ON tools; %s" % (p.split()[2], p) for p in texts)
+
+
+# The two approval functions as shipped. A plant replaces one rule and puts the file's back.
+CLAIM = _statement("CREATE OR REPLACE FUNCTION public.fn_claim_tool_approval(", "$$;", SCHEMA)
+DECIDE = _statement("CREATE OR REPLACE FUNCTION public.fn_decide_tool_approval(", "$$;", SCHEMA)
+REQUIREMENT_TRIGGER = _statement("CREATE TRIGGER trg_tools_approval_requirement", ";", SCHEMA)
+
+
+def _without(statement, *rules):
+    """(plant, undo): the function with each (old, new) rule replaced, and as shipped."""
+    planted = statement
+    for old, new in rules:
+        assert planted.count(old) == 1, "an approval plant's anchor moved: %s" % old
+        planted = planted.replace(old, new)
+    return planted, statement
 
 
 # name: proof that must fail, proofs to run, source edits (file, old, new), SQL (plant, undo), services to restart,
@@ -289,6 +319,83 @@ PLANTS = {
                    "    if not tool.get(\"mcp_server_id\"):\n",
                    "    if True:  # PLANTED VIOLATION: the server's requirement and switch are not read\n")],
     },
+    "approval_skip": {
+        "proof": "approval", "run": "approval",
+        "edits": [("routes/mcp.py",
+                   "    if needs_approval:\n        return await _invoke_held(",
+                   "    if False:  # PLANTED VIOLATION: a call that needs a person is sent\n        return await _invoke_held(")],
+    },
+    "approval_other_org": {
+        "proof": "approval", "run": "approval", "edits": [],
+        "sql": _without(DECIDE, ("WHERE organization_id = v_row.organization_id AND user_id = p_user_id AND status = 'active';",
+                                 "WHERE user_id = p_user_id AND status = 'active' ORDER BY role = 'owner' DESC LIMIT 1;")),
+    },
+    "approval_role": {
+        "proof": "approval", "run": "approval", "edits": [],
+        "sql": _without(DECIDE, ("ELSIF v_role NOT IN ('owner', 'admin') THEN", "ELSIF FALSE THEN")),
+    },
+    "approval_own": {
+        "proof": "approval", "run": "approval", "edits": [],
+        "sql": _without(DECIDE, ("ELSIF v_row.requested_by IS NULL OR v_row.requested_by = p_user_id THEN", "ELSIF FALSE THEN")),
+    },
+    "approval_key": {
+        "proof": "approval", "run": "approval",
+        "edits": [("routes/mcp.py",
+                   "async def get_person_from_jwt(request: Request) -> str:\n",
+                   "async def get_person_from_jwt(request: Request) -> str:\n"
+                   "    if request.headers.get(\"authorization\", \"\").startswith(\"Bearer oxy_\"):\n"
+                   "        return \"00000000-0000-4000-8000-000000000001\"  # PLANTED VIOLATION: a key passes as a person\n")],
+    },
+    "approval_write": {
+        "proof": "approval", "run": "approval", "edits": [],
+        "sql": ("GRANT UPDATE ON tool_approvals TO authenticated; "
+                "CREATE POLICY planted_write ON tool_approvals FOR UPDATE TO authenticated USING (true);",
+                "DROP POLICY planted_write ON tool_approvals; REVOKE UPDATE ON tool_approvals FROM authenticated;"),
+    },
+    "approval_reuse": {
+        "proof": "approval", "run": "approval", "edits": [],
+        "sql": _without(CLAIM, ("SET status = 'used', used_at = now(),", "SET used_at = now(),")),
+    },
+    "approval_changed": {
+        "proof": "approval", "run": "approval", "edits": [],
+        "sql": _without(CLAIM, (" AND request_hash = v_hash", "")),
+    },
+    "approval_rejected": {
+        "proof": "approval", "run": "approval", "edits": [],
+        "sql": _without(CLAIM, ("OR (status = 'rejected' AND approved_at > now() - INTERVAL '1 hour')", "OR FALSE")),
+    },
+    "approval_expiry": {
+        "proof": "approval", "run": "approval", "edits": [],
+        "sql": _without(CLAIM, ("AND status IN ('pending', 'approved') AND expires_at <= now();", "AND FALSE;")),
+    },
+    "approval_server": {
+        "proof": "approval", "run": "approval",
+        "edits": [("routes/mcp.py",
+                   "    if not tool.get(\"mcp_server_id\"):\n",
+                   "    if True:  # PLANTED VIOLATION: the server's requirement and switch are not read\n")],
+    },
+    "approval_kill": {
+        "proof": "approval", "run": "approval",
+        "edits": [("routes/mcp.py",
+                   "    if not session_id:\n        return {\"session_id\": None, \"agent_id\": None}\n    try:\n",
+                   "    if True:  # PLANTED VIOLATION: the session is not checked\n        return {\"session_id\": session_id, \"agent_id\": None}\n    try:\n")],
+        "sql": _without(CLAIM,
+                        ("ELSIF v_session.status = 'killed' OR v_session.kill_requested_at IS NOT NULL THEN", "ELSIF FALSE THEN"),
+                        ("ELSIF v_session.status NOT IN ('pending', 'running') THEN", "ELSIF FALSE THEN")),
+    },
+    "approval_limit": {
+        "proof": "approval", "run": "approval", "edits": [],
+        "sql": _without(CLAIM, (">= 20 THEN", ">= 1000 THEN")),
+    },
+    "approval_record": {
+        "proof": "approval", "run": "approval", "edits": [],
+        "sql": _without(CLAIM, ("TRUE, v_row.approved_by, v_row.approved_at, 'running')",
+                                "TRUE, NULL, v_row.approved_at, 'running')")),
+    },
+    "approval_trigger": {
+        "proof": "approval", "run": "approval", "edits": [],
+        "sql": ("DROP TRIGGER trg_tools_approval_requirement ON tools;", REQUIREMENT_TRIGGER),
+    },
     "toollog_mode": {
         "proof": "toollog", "run": "toollog",
         "edits": [("core/privacy_logging.py", TOOL_LOG_RULE, "    if False:  # PLANTED VIOLATION: every setting keeps them\n")],
@@ -318,14 +425,13 @@ PLANTS = {
     },
     "toollog_decision": {
         "proof": "toollog", "run": "toollog",
-        "edits": [("routes/mcp.py", "    approved = action.action == \"approve\"\n",
-                   "    " + _raw_row('approval.get("parameters")') + "    approved = action.action == \"approve\"\n")],
+        "edits": [("routes/mcp.py", "            \"p_log_parameters\": kept_parameters(privacy_mode, invocation.parameters, redact_secrets),\n",
+                   "            \"p_log_parameters\": invocation.parameters,  # PLANTED VIOLATION: the approved call keeps them\n")],
     },
     "toolanswers_shape": {
         "proof": "toolanswers", "run": "toolanswers",
-        "edits": [("routes/mcp.py", "                output = redact_value(output)\n",
-                   "                if isinstance(output, dict):  # PLANTED VIOLATION: only an object is cleaned\n"
-                   "                    output = redact_value(output)\n")],
+        "edits": [("routes/mcp.py", "        return redact_value(output), threats, True\n",
+                   "        return (redact_value(output) if isinstance(output, dict) else output), threats, True  # PLANTED VIOLATION\n")],
     },
     "toolanswers_key": {
         "proof": "toolanswers", "run": "toolanswers",

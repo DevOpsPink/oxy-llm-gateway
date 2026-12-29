@@ -22,7 +22,7 @@ import json
 import time
 import hashlib
 from datetime import datetime, timezone, timedelta
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Tuple
 from decimal import Decimal
 
 from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks, Request
@@ -35,8 +35,10 @@ from core import SUPABASE_KEY
 from core import log, resources, SUPABASE_URL, DLP_PATTERNS
 from dependencies import get_supabase_headers, load_org_privacy_mode, require_org_admin
 from security_utils import log_error_safe
+from core.audit import log_admin_event
 from core.redaction import WITHHELD, redact_value
-from core.tool_call_log import write_tool_call_log
+from core.tool_call_log import finish_tool_call_log, kept_parameters, write_tool_call_log
+from core.tool_approval import RequestTooLarge, approval_view, canonical_request, request_body
 from core.control import ControlUnavailable, canonical_uuid, check_execution_allowed
 from core.outbound_url import OutboundURLRefused, check_outbound_url, joined
 from core.notify_channels import SLACK_PREFIX
@@ -388,6 +390,257 @@ async def _log_refused_call(refusal: HTTPException, organization_id: str, own_se
 
 
 # ============================================================================
+# WHO DECIDES, AND A CALL THAT WAITS FOR THEM
+# ============================================================================
+
+async def get_person_from_jwt(request: Request) -> str:
+    """The signed-in person behind a request: the user id of a verified session token. An Oxy
+    API key, the anon key and the service key are not a person's session and are refused.
+    No organization is chosen here: the role is read for the organization of each request."""
+    auth_header = request.headers.get("authorization", "")
+    if not auth_header.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Missing or invalid authorization header")
+    token = auth_header.replace("Bearer ", "").strip()
+    try:
+        res = await resources.http_client.get(
+            f"{SUPABASE_URL}/auth/v1/user",
+            headers={"Authorization": f"Bearer {token}", "apikey": SUPABASE_KEY},
+            timeout=5.0,
+        )
+        user = res.json() if res.status_code == 200 else None
+    except Exception as e:
+        log_error_safe(log, "jwt_verification_failed", e)
+        raise HTTPException(status_code=401, detail="Authentication failed")
+    if not user or not user.get("id") or user.get("role") not in (None, "authenticated"):
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+    return user["id"]
+
+
+async def _record_requirement_change(auth: Dict, table: str, row_id: str, after: Optional[bool]) -> None:
+    """Who changed an approval requirement through this API. The database's trigger records
+    every change, but sees only the engine's service key for one made here."""
+    await log_admin_event(
+        organization_id=auth["organization_id"],
+        event_type="approval_requirement_changed",
+        actor_id=auth["user_id"],
+        actor_type="user",
+        metadata={"table": table, "id": row_id, "after": after, "via": "api"},
+    )
+
+
+async def _org_roles(user_id: str) -> Dict[str, str]:
+    """The person's role in each organization they are an active member of."""
+    try:
+        result = await resources.supabase.table("organization_members").select(
+            "organization_id, role"
+        ).eq("user_id", user_id).eq("status", "active").execute()
+    except Exception as e:
+        log_error_safe(log, "org_role_lookup_failed", e)
+        raise HTTPException(status_code=503, detail="Could not check the caller's role")
+    return {str(row["organization_id"]): row["role"] for row in result.data or []}
+
+
+# Said to the caller and written to the row. Which address, and why, stays in the server's log.
+_ADDRESS_REFUSED = "The tool's MCP server address is not allowed"
+
+
+def _failure_message(error: Exception, tool: Dict, tool_name: str, timeout: int) -> str:
+    """Why a sent call failed, for the caller and the audit row. The row is written in every
+    privacy mode: it gets no server address, and no secret an error's text carries."""
+    if isinstance(error, httpx.ConnectError):
+        log.error("tool_invocation_connect_failed", tool_name=tool_name, mcp_url=tool["mcp_server_url"])
+        return "Cannot connect to the tool's MCP server"
+    if isinstance(error, httpx.TimeoutException):
+        log.error("tool_invocation_timeout", tool_name=tool_name)
+        return f"Tool execution timed out after {timeout}s"
+    cleaned = redact_value(str(error))
+    message = cleaned[:200] if isinstance(cleaned, str) else "the error's text is withheld"
+    if isinstance(error, httpx.HTTPStatusError):
+        log.error("tool_invocation_http_error", tool_name=tool_name, error=message)
+    else:
+        log.error("tool_invocation_failed", tool_name=tool_name, error=message)
+    return message
+
+
+def _scan_output(output: Any, status: str, tool_name: str) -> Tuple[Any, List[str], bool]:
+    """(output, threats, was_redacted): secrets in a tool's answer are redacted."""
+    if not output or status != "success":
+        return output, [], False
+    threats: List[str] = []
+    try:
+        scan = scan_for_secrets(output if isinstance(output, str) else json.dumps(output))
+        if not scan["threat_detected"]:
+            return output, [], False
+        threats = scan["details"]
+        log.warning("dlp_tool_output_threat", tool_name=tool_name, threats=threats)
+        return redact_value(output), threats, True
+    except Exception as e:
+        # The tool has run. An answer that cannot be searched is not returned, and the call
+        # is logged like any other.
+        log.error("dlp_tool_output_unsearchable", tool_name=tool_name, error=type(e).__name__)
+        return dict(WITHHELD), threats, True
+
+
+# What the database's answer to a claim means for a call that is not sent.
+_CLAIM_REFUSALS = {
+    "rejected": (403, "approval_rejected", "A person rejected this exact call."),
+    "too_many_pending": (429, "too_many_pending_approvals", "This session already has 20 calls waiting for a person."),
+    "session_killed": (410, "session_terminated", "This agent session has been terminated."),
+    "session_ended": (409, "session_not_live", "This agent session has ended."),
+    "session_unknown": (403, "session_not_in_organization", "This session does not belong to the organization."),
+}
+
+
+async def _invoke_held(
+    invocation: "ToolInvocation", tool: Dict, session_id: Optional[str], organization_id: str,
+    user_id: str, bt: BackgroundTasks, started_at: float,
+):
+    """A call that needs a person: queued, held, refused, or released to run once."""
+
+    async def refuse(status_code: int, code: str, message: str):
+        refusal = ToolCallRefused(status_code=status_code, detail={"code": code, "message": message})
+        await _log_refused_call(refusal, organization_id, session_id, tool, invocation.parameters)
+        raise refusal
+
+    if not session_id:
+        await refuse(403, "approval_needs_session",
+                     "A call that needs approval has to name an agent session (agent_session_id).")
+    if tool["tool_type"] != "mcp":
+        await refuse(501, "tool_type_not_executable", "Only MCP tools can be run.")
+    try:
+        stored = canonical_request(
+            organization_id=organization_id, tool_id=tool["id"], destination=tool["mcp_server_url"],
+            tool_name=invocation.tool_name, parameters=invocation.parameters,
+            agent_session_id=session_id, requested_by=user_id,
+        )
+    except RequestTooLarge:
+        await refuse(413, "call_too_large",
+                     "The call is larger than 64 KB: the person who decides has to be able to read all of it.")
+    except ValueError:
+        await refuse(400, "call_not_representable",
+                     "The parameters hold a value JSON cannot carry (NaN, infinity or a lone surrogate).")
+
+    # The address is checked before the approval is spent: a refused one spends nothing.
+    try:
+        pinned = await check_outbound_url(tool["mcp_server_url"])
+    except OutboundURLRefused as e:
+        log.warning("tool_invocation_url_refused", tool_name=invocation.tool_name, reason=str(e))
+        await refuse(502, "server_url_refused", _ADDRESS_REFUSED)
+    # The last checks before the release: a kill or a pause may have landed meanwhile. The
+    # release checks the session again, in the transaction that spends the approval.
+    try:
+        agent = await _check_agent_session(session_id, organization_id)
+        await _check_not_paused(organization_id, agent["agent_id"])
+    except ToolCallRefused as refusal:
+        await _log_refused_call(refusal, organization_id, session_id, tool, invocation.parameters)
+        raise
+
+    privacy_mode = await load_org_privacy_mode(organization_id)
+    try:
+        claim = (await resources.supabase.rpc("fn_claim_tool_approval", {
+            "p_organization_id": organization_id,
+            "p_session_id": session_id,
+            "p_requested_by": user_id,
+            "p_tool_id": tool["id"],
+            "p_tool_name": invocation.tool_name,
+            "p_risk_level": tool.get("risk_level"),
+            "p_request": stored,
+            "p_log_parameters": kept_parameters(privacy_mode, invocation.parameters, redact_secrets),
+        })).data or {}
+    except Exception as e:
+        log_error_safe(log, "tool_approval_claim_failed", e, tool_name=invocation.tool_name)
+        raise HTTPException(status_code=503, detail={
+            "code": "approval_unavailable",
+            "message": "The approval cannot be checked right now; the call is not sent."})
+
+    outcome = claim.get("outcome")
+    if outcome in ("created", "pending"):
+        if outcome == "created":
+            log.info("tool_approval_requested", tool_name=invocation.tool_name,
+                     approval_id=claim["approval_id"], organization_id=organization_id)
+            bt.add_task(
+                send_approval_notification,
+                organization_id=organization_id,
+                approval_id=claim["approval_id"],
+                tool_name=invocation.tool_name,
+                risk_level=tool["risk_level"],
+            )
+        # Returned, not raised: FastAPI drops the notification's task when the route raises.
+        return JSONResponse(status_code=202, content={"detail": {
+            "status": "approval_required" if outcome == "created" else "pending_approval",
+            "approval_id": claim["approval_id"],
+            "tool_name": invocation.tool_name,
+            "message": "This call needs a person's approval. It has not run.",
+            "hint": "Poll GET /v1/mcp/approvals/{id}. Once approved, send the same request again within 10 minutes.",
+            "retry_after": 30,
+        }})
+    if outcome in _CLAIM_REFUSALS:
+        await refuse(*_CLAIM_REFUSALS[outcome])
+    if outcome != "release":
+        log.error("tool_approval_claim_unknown", outcome=str(outcome)[:40])
+        raise HTTPException(status_code=503, detail={
+            "code": "approval_unavailable",
+            "message": "The approval cannot be checked right now; the call is not sent."})
+
+    # The approval is spent and the audit row written. Send what was stored, and nothing else.
+    approval_id, log_id = claim["approval_id"], claim["log_id"]
+    output, error_message, status = None, None, "success"
+    try:
+        async with httpx.AsyncClient() as client:
+            url, kwargs = joined(pinned, "/mcp/call")
+            kwargs["headers"]["Content-Type"] = "application/json"
+            response = await client.post(
+                url, content=request_body(claim["request"]), timeout=invocation.timeout, **kwargs
+            )
+            if response.status_code != 200:
+                raise httpx.HTTPStatusError(
+                    f"MCP server returned {response.status_code}", request=response.request, response=response
+                )
+            output = response.json()
+    except Exception as e:
+        status, error_message = "failed", _failure_message(e, tool, invocation.tool_name, invocation.timeout)
+
+    duration_ms = int((time.time() - started_at) * 1000)
+    output, output_threats, was_redacted = _scan_output(output, status, invocation.tool_name)
+    # Both writes are awaited: the route raises for a failed call. A row left "running" means
+    # the call was sent and its outcome was not recorded.
+    try:
+        await finish_tool_call_log(
+            log_id, privacy_mode=privacy_mode,
+            result=output if not was_redacted else {"redacted": True}, redact=redact_secrets,
+            status=status, duration_ms=duration_ms, error_message=error_message,
+            threat_detected=bool(output_threats), threat_type=output_threats[0] if output_threats else None,
+            was_redacted=was_redacted, completed_at="now()",
+        )
+    except Exception as e:
+        log_error_safe(log, "tool_call_log_outcome_failed", e, tool_name=invocation.tool_name)
+    try:
+        await resources.supabase.table("tool_approvals").update({"outcome": status}).eq("id", approval_id).execute()
+    except Exception as e:
+        log_error_safe(log, "tool_approval_outcome_failed", e, tool_name=invocation.tool_name)
+
+    log.info("tool_invocation_complete", tool_name=invocation.tool_name, status=status,
+             duration_ms=duration_ms, was_redacted=was_redacted, approval_id=approval_id)
+    if status == "failed":
+        raise HTTPException(
+            status_code=502,
+            detail=f"{error_message}. The approval is spent and the tool may have acted: a retry needs a new one.",
+        )
+    return {
+        "success": True,
+        "output": output,
+        "metadata": {
+            "tool_name": invocation.tool_name,
+            "tool_id": tool["id"],
+            "approval_id": approval_id,
+            "duration_ms": duration_ms,
+            "was_redacted": was_redacted,
+            "threats_detected": output_threats if output_threats else None,
+        },
+    }
+
+
+# ============================================================================
 # MCP SERVER MANAGEMENT ENDPOINTS
 # ============================================================================
 
@@ -425,7 +678,7 @@ async def register_mcp_server(
         pinned = await check_outbound_url(registration.server_url)
     except OutboundURLRefused as e:
         log.warning("mcp_server_url_refused", organization_id=organization_id, reason=str(e))
-        raise HTTPException(status_code=400, detail="MCP server URL not allowed: %s" % e)
+        raise HTTPException(status_code=400, detail="MCP server URL not allowed: %s" % e.told)
     
     # Validate MCP server is reachable
     try:
@@ -596,10 +849,13 @@ async def update_mcp_server(
     result = await resources.supabase.table("mcp_servers").update(
         update_dict
     ).eq("id", server_id).eq("organization_id", organization_id).execute()
-    
+
     if not result.data:
         raise HTTPException(status_code=404, detail="MCP server not found")
-    
+
+    if "requires_approval" in update_dict:
+        await _record_requirement_change(auth, "mcp_servers", server_id, update_dict["requires_approval"])
+
     return {"success": True, "server": result.data[0]}
 
 
@@ -618,12 +874,16 @@ async def delete_mcp_server(
     
     # The server must be this organization's before its tools are touched
     # (they used to be deleted by server id alone).
-    owned = await resources.supabase.table("mcp_servers").select("id").eq(
+    owned = await resources.supabase.table("mcp_servers").select("id, requires_approval").eq(
         "id", server_id
     ).eq("organization_id", organization_id).execute()
     if not owned.data:
         raise HTTPException(status_code=404, detail="MCP server not found")
-    
+    held_tools = await resources.supabase.table("tools").select("id").eq(
+        "mcp_server_id", server_id
+    ).eq("requires_approval", True).execute()
+    required_approval = bool(owned.data[0].get("requires_approval") or held_tools.data)
+
     # Delete associated tools first
     await resources.supabase.table("tools").delete().eq(
         "mcp_server_id", server_id
@@ -638,7 +898,9 @@ async def delete_mcp_server(
         raise HTTPException(status_code=404, detail="MCP server not found")
     
     log.info("mcp_server_deleted", server_id=server_id, organization_id=organization_id)
-    
+    if required_approval:
+        await _record_requirement_change(auth, "mcp_servers", server_id, None)
+
     return {"success": True, "deleted_server_id": server_id}
 
 
@@ -775,19 +1037,21 @@ async def invoke_tool(
         await _log_refused_call(refusal, organization_id, session_id, tool, invocation.parameters)
         raise
 
+    needs_approval = bool(tool["requires_approval"] or server["requires_approval"])
+
     # 2. DLP scan input parameters
-    input_str = json.dumps(invocation.parameters)
-    input_scan = scan_for_secrets(input_str)
-    
+    input_scan = scan_for_secrets(json.dumps(invocation.parameters))
+
     if input_scan["threat_detected"]:
         log.warning("dlp_tool_input_threat",
                    tool_name=invocation.tool_name,
                    threats=input_scan["details"])
-        
-        # Block if high-risk tool
-        if tool["risk_level"] in ["high", "critical"]:
-            bt.add_task(
-                log_tool_call,
+
+        # Blocked for a high-risk tool, and for any call that would wait for a person: the
+        # approval queue keeps the whole call, so it takes no call that holds a secret.
+        if needs_approval or tool["risk_level"] in ["high", "critical"]:
+            # Awaited: FastAPI drops a background task when the route raises.
+            await log_tool_call(
                 organization_id=organization_id,
                 session_id=session_id,
                 tool_name=invocation.tool_name,
@@ -799,98 +1063,15 @@ async def invoke_tool(
                 was_blocked=True,
                 status="blocked"
             )
-            
             raise HTTPException(
                 status_code=403,
                 detail=f"Sensitive data detected in tool parameters: {input_scan['threat_type']}"
             )
-    
-    # 3. Check if approval required
-    if tool["requires_approval"] or server["requires_approval"]:
-        # =================================================================
-        # 🛡️ TOOL APPROVAL WORKFLOW (ENTERPRISE SECURITY)
-        # =================================================================
-        # High-risk tools require human approval before execution.
-        # Creates a pending approval record that must be approved via:
-        # - Dashboard UI
-        # - Slack/Email notification link
-        # - API call from admin
-        # =================================================================
-        
-        # Check for existing pending approval
-        pending = resources.supabase.table("tool_approvals").select(
-            "id, status, created_at"
-        ).eq("tool_id", tool_id).eq(
-            "organization_id", organization_id
-        ).eq(
-            "status", "pending"
-        ).gte(
-            "created_at",
-            (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
-        )
-        # A call without a session matches the requests without one ("" is not a UUID)
-        if session_id:
-            pending = pending.eq("agent_session_id", session_id)
-        else:
-            pending = pending.is_("agent_session_id", "null")
-        existing = await pending.limit(1).execute()
-        
-        if existing.data:
-            # Return pending approval response
-            approval = existing.data[0]
-            raise HTTPException(
-                status_code=202,
-                detail={
-                    "status": "pending_approval",
-                    "approval_id": approval["id"],
-                    "tool_name": invocation.tool_name,
-                    "message": "This tool requires human approval before execution.",
-                    "hint": "Check dashboard or wait for admin approval",
-                    "retry_after": 30
-                }
-            )
-        
-        # Create new approval request
-        approval_result = await resources.supabase.table("tool_approvals").insert({
-            "organization_id": organization_id,
-            "tool_id": tool_id,
-            "tool_name": invocation.tool_name,
-            "agent_session_id": session_id,
-            "requested_by": user_id,
-            "parameters": invocation.parameters,
-            "risk_level": tool["risk_level"],
-            "status": "pending",
-            "expires_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
-        }).execute()
-        
-        approval_id = approval_result.data[0]["id"] if approval_result.data else None
-        
-        log.info("tool_approval_requested",
-                tool_name=invocation.tool_name,
-                approval_id=approval_id,
-                organization_id=organization_id)
-        
-        # Send notification (background task)
-        bt.add_task(
-            send_approval_notification,
-            organization_id=organization_id,
-            approval_id=approval_id,
-            tool_name=invocation.tool_name,
-            risk_level=tool["risk_level"]
-        )
-        
-        raise HTTPException(
-            status_code=202,
-            detail={
-                "status": "approval_required",
-                "approval_id": approval_id,
-                "tool_name": invocation.tool_name,
-                "message": "This tool requires human approval. Request has been submitted.",
-                "hint": "Approval request sent to admins. Poll /v1/mcp/approvals/{id} for status.",
-                "retry_after": 30
-            }
-        )
-    
+
+    # 3. A call that needs a person
+    if needs_approval:
+        return await _invoke_held(invocation, tool, session_id, organization_id, user_id, bt, started_at)
+
     # 4. Execute tool call
     output = None
     error_message = None
@@ -946,63 +1127,18 @@ async def invoke_tool(
 
     except OutboundURLRefused as e:
         status = "failed"
-        error_message = f"MCP server URL not allowed: {e}"
+        error_message = _ADDRESS_REFUSED
         log.warning("tool_invocation_url_refused", tool_name=invocation.tool_name, reason=str(e))
-        
-    except httpx.ConnectError:
-        status = "failed"
-        error_message = f"Cannot connect to MCP server at {tool['mcp_server_url']}"
-        log.error("tool_invocation_connect_failed", 
-                 tool_name=invocation.tool_name,
-                 mcp_url=tool["mcp_server_url"])
-        
-    except httpx.TimeoutException:
-        status = "failed"
-        error_message = f"Tool execution timed out after {invocation.timeout}s"
-        log.error("tool_invocation_timeout", tool_name=invocation.tool_name)
-        
-    except httpx.HTTPStatusError as e:
-        status = "failed"
-        error_message = str(e)[:200]
-        log.error("tool_invocation_http_error", 
-                 tool_name=invocation.tool_name,
-                 error=error_message)
         
     except Exception as e:
         status = "failed"
-        error_message = str(e)[:200]
-        log.error("tool_invocation_failed", 
-                 tool_name=invocation.tool_name,
-                 error=error_message)
-    
+        error_message = _failure_message(e, tool, invocation.tool_name, invocation.timeout)
+
     duration_ms = int((time.time() - started_at) * 1000)
-    
+
     # 5. DLP scan output
-    was_redacted = False
-    output_threats = []
-    
-    if output and status == "success":
-        try:
-            output_str = output if isinstance(output, str) else json.dumps(output)
-            output_scan = scan_for_secrets(output_str)
+    output, output_threats, was_redacted = _scan_output(output, status, invocation.tool_name)
 
-            if output_scan["threat_detected"]:
-                log.warning("dlp_tool_output_threat",
-                           tool_name=invocation.tool_name,
-                           threats=output_scan["details"])
-                output_threats = output_scan["details"]
-                
-                # Redact secrets from output
-                output = redact_value(output)
-
-                was_redacted = True
-        except Exception as e:
-            # The tool has run. An answer that cannot be searched is not returned, and the
-            # call is logged like any other.
-            log.error("dlp_tool_output_unsearchable",
-                      tool_name=invocation.tool_name, error=type(e).__name__)
-            output, was_redacted = dict(WITHHELD), True
-    
     # 6. Increment usage count
     try:
         await resources.supabase.rpc(
@@ -1013,9 +1149,10 @@ async def invoke_tool(
         pass  # Non-critical
     
     # 7. Log tool call
-    # A call that ran is logged before the answer is built: the tool has run, and an answer
-    # that cannot be sent must not take its row with it.
-    row = dict(
+    # Awaited, before the answer is built: a call that ran must not lose its row to an answer
+    # that cannot be sent, and a failed call raises below, where FastAPI would drop a
+    # background task with it.
+    await log_tool_call(
         organization_id=organization_id,
         session_id=session_id,
         tool_name=invocation.tool_name,
@@ -1032,11 +1169,7 @@ async def invoke_tool(
         status=status,
         error_message=error_message
     )
-    if status == "success":
-        await log_tool_call(**row)
-    else:
-        bt.add_task(log_tool_call, **row)
-    
+
     log.info("tool_invocation_complete",
              tool_name=invocation.tool_name,
              status=status,
@@ -1082,13 +1215,14 @@ async def set_tool_permissions(
     await require_org_admin(auth)
 
     # Verify tool belongs to org
-    tool_result = await resources.supabase.table("tools").select("id").eq(
+    tool_result = await resources.supabase.table("tools").select("id, requires_approval").eq(
         "id", tool_id
     ).eq("organization_id", organization_id).single().execute()
-    
+
     if not tool_result.data:
         raise HTTPException(status_code=404, detail="Tool not found")
-    
+    required = bool(tool_result.data.get("requires_approval"))
+
     # Update tool permissions
     result = await resources.supabase.table("tools").update({
         "allowed_roles": permissions.allowed_roles,
@@ -1096,7 +1230,10 @@ async def set_tool_permissions(
         "requires_approval": permissions.requires_approval,
         "max_calls_per_minute": permissions.max_calls_per_minute
     }).eq("id", tool_id).execute()
-    
+
+    if permissions.requires_approval != required:
+        await _record_requirement_change(auth, "tools", tool_id, permissions.requires_approval)
+
     return {"success": True, "tool_id": tool_id}
 
 
@@ -1130,160 +1267,110 @@ class ApprovalAction(BaseModel):
     reason: Optional[str] = Field(None, max_length=500)
 
 
+_APPROVAL_COLUMNS = (
+    "id, organization_id, tool_id, tool_name, agent_session_id, requested_by, risk_level, status, "
+    "created_at, expires_at, approved_by, approved_at, rejection_reason, used_at, outcome, "
+    "request_hash, request_canonical"
+)
+_APPROVAL_STATUSES = ("pending", "approved", "rejected", "expired", "used")
+
+
 @router.get("/approvals")
 async def list_pending_approvals(
-    auth: Dict = Depends(get_user_and_org_from_jwt),
-    status: str = "pending"
+    status: str = "pending",
+    user_id: str = Depends(get_person_from_jwt),
 ):
     """
-    List pending tool approval requests.
-    
-    Returns all pending approvals for the organization.
-    Only org admins/owners can see and act on approvals.
+    The requests of every organization the person is an owner or admin of, newest first,
+    at most 100. `request` is the exact call, with hidden characters written as \\uXXXX.
     """
-    organization_id = auth["organization_id"]
-    
-    result = await resources.supabase.table("tool_approvals").select(
-        "id, tool_id, tool_name, agent_session_id, parameters, "
-        "risk_level, status, requested_by, created_at, expires_at, "
-        "approved_by, approved_at, rejection_reason"
-    ).eq("organization_id", organization_id).eq(
-        "status", status
-    ).order("created_at", desc=True).execute()
-    
-    return {
-        "approvals": result.data or [],
-        "count": len(result.data or [])
-    }
+    if status not in _APPROVAL_STATUSES:
+        raise HTTPException(status_code=400, detail=f"status is one of {', '.join(_APPROVAL_STATUSES)}")
+    organizations = [org for org, role in (await _org_roles(user_id)).items() if role in ("owner", "admin")]
+    if not organizations:
+        raise HTTPException(status_code=403, detail="Only an owner or admin reads an organization's approvals")
+
+    # A request past its time may still be stored as pending or approved.
+    stored = ["pending", "approved", "expired"] if status == "expired" else [status]
+    result = await resources.supabase.table("tool_approvals").select(_APPROVAL_COLUMNS).in_(
+        "organization_id", organizations
+    ).in_("status", stored).order("created_at", desc=True).limit(100).execute()
+    approvals = [view for view in map(approval_view, result.data or []) if view["status"] == status]
+    return {"approvals": approvals, "count": len(approvals)}
 
 
 @router.get("/approvals/{approval_id}")
 async def get_approval_status(
     approval_id: str,
-    auth: Dict = Depends(get_user_and_org_from_jwt)
+    user_id: str = Depends(get_person_from_jwt),
 ):
     """
-    Get status of a specific approval request.
-    
-    Agents can poll this endpoint to check if their tool call was approved.
+    One request, for an owner or admin of its organization, or for the person whose call it
+    is: an agent polls this.
     """
-    organization_id = auth["organization_id"]
-    
-    result = await resources.supabase.table("tool_approvals").select("*").eq(
-        "id", approval_id
-    ).eq("organization_id", organization_id).single().execute()
-    
-    if not result.data:
+    row = None
+    if canonical_uuid(approval_id):
+        result = await resources.supabase.table("tool_approvals").select(_APPROVAL_COLUMNS).eq(
+            "id", canonical_uuid(approval_id)
+        ).limit(1).execute()
+        row = result.data[0] if result.data else None
+    role = (await _org_roles(user_id)).get(str(row["organization_id"])) if row else None
+    if not role or (role not in ("owner", "admin") and str(row["requested_by"]) != str(user_id)):
         raise HTTPException(status_code=404, detail="Approval request not found")
-    
-    approval = result.data
-    
-    # Check if expired
-    if approval["status"] == "pending":
-        expires_at = datetime.fromisoformat(approval["expires_at"].replace("Z", "+00:00"))
-        if datetime.now(timezone.utc) > expires_at:
-            # Mark as expired
-            await resources.supabase.table("tool_approvals").update({
-                "status": "expired"
-            }).eq("id", approval_id).execute()
-            approval["status"] = "expired"
-    
-    return {"approval": approval}
+    return {"approval": approval_view(row)}
 
 
 @router.post("/approvals/{approval_id}")
 async def process_approval(
     approval_id: str,
     action: ApprovalAction,
-    bt: BackgroundTasks,
-    auth: Dict = Depends(get_user_and_org_from_jwt)
+    user_id: str = Depends(get_person_from_jwt),
 ):
     """
-    Approve or reject a tool invocation request.
-    
-    Security:
-    - Only org admins/owners can approve
-    - Approval audit trail is created
-    - If approved, tool can be executed by re-calling invoke endpoint
+    Approve or reject one request. An owner or admin of the request's organization decides,
+    never the person who made the call, and the first decision wins. The database checks all
+    of it in one transaction (fn_decide_tool_approval). Approving runs nothing: the same
+    request has to be sent again within 10 minutes, and it runs once.
     """
-    organization_id = auth["organization_id"]
-    user_id = auth["user_id"]
-    
-    # Fetch approval request
-    result = await resources.supabase.table("tool_approvals").select("*").eq(
-        "id", approval_id
-    ).eq("organization_id", organization_id).single().execute()
-    
-    if not result.data:
+    if not canonical_uuid(approval_id):
         raise HTTPException(status_code=404, detail="Approval request not found")
-    
-    approval = result.data
-    
-    # Check if already processed
-    if approval["status"] != "pending":
-        raise HTTPException(
-            status_code=400,
-            detail=f"Approval already processed: {approval['status']}"
-        )
-    
-    # Check if expired
-    expires_at = datetime.fromisoformat(approval["expires_at"].replace("Z", "+00:00"))
-    if datetime.now(timezone.utc) > expires_at:
-        raise HTTPException(status_code=400, detail="Approval request has expired")
-    
-    # Process action
-    if action.action == "approve":
-        update_data = {
-            "status": "approved",
-            "approved_by": user_id,
-            "approved_at": datetime.now(timezone.utc).isoformat()
-        }
-        log.info("tool_approval_granted",
-                approval_id=approval_id,
-                tool_name=approval["tool_name"],
-                approved_by=user_id)
-    else:
-        update_data = {
-            "status": "rejected",
-            "approved_by": user_id,
-            "approved_at": datetime.now(timezone.utc).isoformat(),
-            "rejection_reason": action.reason
-        }
-        log.info("tool_approval_rejected",
-                approval_id=approval_id,
-                tool_name=approval["tool_name"],
-                rejected_by=user_id,
-                reason=action.reason)
-    
-    # Update approval record
-    await resources.supabase.table("tool_approvals").update(
-        update_data
-    ).eq("id", approval_id).execute()
-    
-    # Log audit event. The row records the decision, with a status the table's CHECK allows;
-    # its note says that an approval ran nothing.
-    approved = action.action == "approve"
-    bt.add_task(
-        log_tool_call,
-        organization_id=organization_id,
-        session_id=approval.get("agent_session_id"),
-        tool_name=approval["tool_name"],
-        tool_id=approval["tool_id"],
-        input_parameters=approval.get("parameters", {}),
-        output_result={"action": action.action, "reason": action.reason},
-        threat_detected=False,
-        threat_type=None,
-        was_blocked=not approved,
-        status="success" if approved else "blocked",
-        error_message="approved by a reviewer; the call has not run" if approved else "rejected by a reviewer",
-    )
-    
+    approve = action.action == "approve"
+    try:
+        result = (await resources.supabase.rpc("fn_decide_tool_approval", {
+            "p_approval_id": canonical_uuid(approval_id),
+            "p_user_id": user_id,
+            "p_approve": approve,
+            "p_reason": action.reason,
+        })).data or {}
+    except Exception as e:
+        log_error_safe(log, "tool_approval_decision_failed", e)
+        raise HTTPException(status_code=503, detail="The decision could not be recorded")
+
+    refusals = {
+        "not_found": (404, "Approval request not found"),
+        "forbidden": (403, "Only an owner or admin of the request's organization decides it"),
+        "own_request": (403, "The person who made the call cannot decide it"),
+        "closed": (409, f"The request is already {result.get('status')}"),
+    }
+    outcome = result.get("outcome")
+    if outcome in refusals:
+        status_code, message = refusals[outcome]
+        raise HTTPException(status_code=status_code, detail=message)
+    if outcome != "decided":
+        raise HTTPException(status_code=503, detail="The decision could not be recorded")
+
+    # The rejection's reason stays in the request's row: it is the person's text, not the log's.
+    log.info("tool_approval_decided", approval_id=approval_id, status=result["status"], decided_by=user_id)
     return {
         "success": True,
         "approval_id": approval_id,
-        "status": update_data["status"],
-        "tool_name": approval["tool_name"],
-        "message": f"Tool {'approved for execution' if action.action == 'approve' else 'rejected'}"
+        "status": result["status"],
+        "tool_name": result.get("tool_name"),
+        "expires_at": result.get("expires_at"),
+        "message": (
+            "Approved. The call has not run: the same request runs once when it is sent again within 10 minutes."
+            if approve else "Rejected. The same request is refused for the next hour."
+        ),
     }
 
 

@@ -62,6 +62,16 @@ def rows(r, plants):
                      % (len(refused), sum(1 for v in refused.values() if v.get("status") == v.get("expected")),
                         sum(1 for v in refused.values() if v.get("reached_tool")), len(served),
                         sum(1 for v in served.values() if v.get("status") == 200 and v.get("reached_tool"))), x["ok"]))
+    if "approval" in r:
+        x = r["approval"]
+        held, served, decisions = x.get("held_calls") or {}, x.get("served_calls") or {}, x.get("decisions") or {}
+        log = x.get("tool_call_log") or {}
+        rows.append(("approval", "Tool approval", "%s calls that must not run a tool that needs approval: %s reached it; %s that must: %s ran; %s attempts to decide, %s answered as expected; ten identical calls at once after one approval: %s reached the tool; %s calls that ran, %s of them name who approved"
+                     % (len(held), sum(1 for v in held.values() if v.get("reached_tool")), len(served),
+                        sum(1 for v in served.values() if v.get("status") == 200 and v.get("reached_tool")),
+                        len(decisions), sum(1 for v in decisions.values() if v.get("status") == v.get("expected")),
+                        (x.get("ten_at_once_after_one_approval") or {}).get("reached_tool"),
+                        log.get("calls_that_ran"), log.get("naming_who_approved")), x["ok"]))
     if "toolanswers" in r:
         x = r["toolanswers"]
         rows.append(("toolanswers", "Tool answers", "%s answers of an MCP tool carrying %s secret types, as JSON of every shape: %s came back with the secret, %s calls failed, %s rows in the tool call log"
