@@ -18,6 +18,7 @@
 
 import { useEffect, useState, useCallback } from 'react'
 import { createClient } from '@/lib/supabase/client'
+import { authenticatedFetch } from '@/lib/api'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { Button } from '@/components/ui/button'
@@ -76,22 +77,6 @@ export default function TeamPage() {
   
   const router = useRouter()
   const supabase = createClient()
-
-  // Helper function for authenticated API calls
-  async function authenticatedFetch(endpoint: string, options: RequestInit = {}) {
-    const { data: { session } } = await supabase.auth.getSession()
-    if (!session) {
-      throw new Error('Not authenticated')
-    }
-
-    return fetch(`${process.env.NEXT_PUBLIC_API_URL}${endpoint}`, {
-      ...options,
-      headers: {
-        ...options.headers,
-        'Authorization': `Bearer ${session.access_token}`,
-      },
-    })
-  }
 
   const loadTeamData = useCallback(async () => {
     try {
@@ -188,16 +173,17 @@ export default function TeamPage() {
       }
 
       // ✅ IMPLEMENTED: Backend API (Task #3 complete)
-      const res = await authenticatedFetch('/management/team/invite', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
+      const res = await authenticatedFetch(
+        `${process.env.NEXT_PUBLIC_API_URL}/management/team/invite`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            organization_id: organizationId,
+            email: inviteForm.email,
+          }),
         },
-        body: JSON.stringify({
-          organization_id: organizationId,
-          email: inviteForm.email,
-        }),
-      })
+        session.access_token
+      )
 
       if (!res.ok) {
         const errorData = await res.json()
