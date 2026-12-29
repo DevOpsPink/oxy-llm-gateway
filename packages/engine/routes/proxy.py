@@ -79,6 +79,7 @@ from security_utils import log_error_safe, provider_error_log_fields
 from providers import provider_registry, ProviderHTTPError, PricingEngine
 from core.costs import calculate_cost, record_request
 from core.privacy_logging import DEFAULT_MODE
+from core.redaction import as_searched, redact_call_arguments
 from core.tool_call_log import write_tool_call_log
 import re  # For DLP regex scanning
 from routes.usage import get_org_monthly_usage, increment_org_monthly_usage, current_month_slug
@@ -989,12 +990,9 @@ def scan_tool_call_for_secrets(tool_call: dict) -> dict:
     if not tool_call:
         return {"threat_detected": False, "threat_type": "none", "threat_count": 0, "details": []}
     
-    # Extract arguments as string
     arguments = tool_call.get("function", {}).get("arguments", "")
-    if isinstance(arguments, dict):
-        arguments = json.dumps(arguments)
-    
-    return scan_for_secrets([{"content": arguments}])
+
+    return scan_for_secrets([{"content": as_searched(arguments)}])
 
 
 def scan_content_for_dlp_threats(content: str) -> dict:
@@ -1058,35 +1056,30 @@ def scan_tool_result_for_secrets(tool_result: str) -> dict:
 
 def extract_tool_calls_from_response(response_data: dict) -> list:
     """
-    Extract tool_calls from LLM response (OpenAI format).
-    
+    Extract tool_calls from LLM response (OpenAI format), from every choice.
+
     Handles:
-    - OpenAI: choices[0].message.tool_calls
-    - Anthropic (converted): choices[0].message.tool_calls
-    - Legacy function_call: choices[0].message.function_call
+    - OpenAI: choices[].message.tool_calls
+    - Anthropic (converted): choices[].message.tool_calls
+    - Legacy function_call: choices[].message.function_call
     """
     tool_calls = []
-    
+
     try:
-        choices = response_data.get("choices", [])
-        if not choices:
-            return []
-        
-        message = choices[0].get("message", {})
-        
-        # Modern tool_calls format
-        if "tool_calls" in message:
-            tool_calls = message.get("tool_calls", [])
-        
-        # Legacy function_call format (convert to tool_calls)
-        elif "function_call" in message:
-            func_call = message["function_call"]
-            tool_calls = [{
-                "id": f"call_{int(time.time())}",
-                "type": "function",
-                "function": func_call
-            }]
-    
+        for choice in response_data.get("choices") or []:
+            message = choice.get("message") or {}
+
+            # Modern tool_calls format
+            tool_calls.extend(message.get("tool_calls") or [])
+
+            # Legacy function_call format (convert to tool_calls)
+            if message.get("function_call"):
+                tool_calls.append({
+                    "id": f"call_{int(time.time())}",
+                    "type": "function",
+                    "function": message["function_call"]
+                })
+
     except Exception as e:
         log.error("extract_tool_calls_failed", error=str(e)[:100])
     
@@ -2164,13 +2157,7 @@ async def chat_completions_proxy(
                 # Optionally redact secrets from tool call arguments
                 if tool_call_threats:
                     # Redact secrets in the response before returning
-                    for i, choice in enumerate(response_data.get("choices", [])):
-                        message = choice.get("message", {})
-                        if "tool_calls" in message:
-                            for j, tc in enumerate(message["tool_calls"]):
-                                args = tc.get("function", {}).get("arguments", "")
-                                if isinstance(args, str):
-                                    response_data["choices"][i]["message"]["tool_calls"][j]["function"]["arguments"] = redact_secrets(args)
+                    redact_call_arguments(response_data)
             
             response_text = json.dumps(response_data)
 
