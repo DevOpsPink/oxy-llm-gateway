@@ -32,7 +32,9 @@ A tool marked `requires_approval` answered 202 and recorded a request. Approving
 
 ## Not covered
 
-An agent that reaches the tool server around the gateway (a network policy does that); what the tool does once it has the call; a person who approves without reading; lookalike letters of different scripts, which are shown as they are; an admin who turns the requirement off, which is recorded but not prevented.
+An agent that reaches the tool server around the gateway (a network policy does that); what the tool does once it has the call; a person who approves without reading; lookalike letters of different scripts, which are shown as they are; combining marks (Unicode Mn and Me), shown as they are too; an admin who turns the requirement off, which is recorded but not prevented.
+
+A rejection and the limit of 20 waiting requests hold for one session, and any member of the organization can start another. An agent can therefore ask the same thing again from a new session and fill the queue, of which the list shows the newest 100. Nothing runs without a person. There is no limit per user yet.
 
 ## Proof
 

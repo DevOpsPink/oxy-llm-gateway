@@ -93,6 +93,12 @@ def shown(stored: Optional[str]) -> Optional[str]:
     return "".join(_escaped(c) if _hidden(c) else c for c in stored)
 
 
+def shown_in_slack(text: Optional[str]) -> str:
+    """`shown`, for a Slack message: the text stays plain text there."""
+    return ((shown(text) or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            .replace("`", "\\u0060"))
+
+
 def effective_status(row: Dict[str, Any], now: Optional[datetime] = None) -> str:
     """The stored status, or "expired" for a waiting or approved request past its time. The
     database decides what runs, by its own clock; this is what a reader is told."""
