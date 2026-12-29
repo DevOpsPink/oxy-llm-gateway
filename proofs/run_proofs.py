@@ -35,6 +35,11 @@ Proofs: what Oxy claims, measured against a recording fake provider.
             call and another tenant's session id are refused; a server that requires
             approval, or is disabled, holds its tools' calls. 0 refused calls reach the
             tool server.
+  approval  A tool that needs approval runs only after a person approved that exact call,
+            and once. Without a session, before the decision, with a changed parameter, a
+            second time, after a rejection, after expiry, after a kill or with the server
+            disabled nothing reaches the tool server; neither the agent, an API key, the
+            service key, the requester nor another organization's owner can decide.
   toolanswers  An MCP tool answers with secrets of the types the gateway detects, as an
             object, a list, a string, JSON inside a text field and a number. None of them
             is in what the caller gets, and every call is answered and has its row in the
@@ -1059,24 +1064,24 @@ def proof_mcpaccess(results, tenants):
 
     serve("own_tool", invoke())
 
-    # Who may change a tool.
+    # Who may change a tool. A held call names a session of the organization.
+    agent_id, session = t.agent_session()
     developer = developer_of(t)
     permissions = "%s/v1/mcp/tools/%s/permissions" % (API, own)
     st_admin, _, _ = http("POST", permissions, {"tool_id": own, "requires_approval": True}, t.jwt_headers())
     st_developer, _, _ = http("POST", permissions, {"tool_id": own, "requires_approval": False}, developer)
-    refuse("developer_calls_a_held_tool_after_trying_to_release_it", 202, invoke(headers=developer))
+    refuse("developer_calls_a_held_tool_after_trying_to_release_it", 202, invoke(session=session, headers=developer))
     http("POST", permissions, {"tool_id": own, "requires_approval": False}, t.jwt_headers())
 
     # The server's requirement and its switch.
     http("PATCH", server_url, {"requires_approval": True}, t.jwt_headers())
-    refuse("server_requires_approval", 202, invoke())
+    refuse("server_requires_approval", 202, invoke(session=session))
     http("PATCH", server_url, {"requires_approval": False, "is_active": False}, t.jwt_headers())
     refuse("server_disabled", 403, invoke())
     http("PATCH", server_url, {"is_active": True}, t.jwt_headers())
     serve("server_enabled_again", invoke())
 
     # The agent session.
-    agent_id, session = t.agent_session()
     _, others_session = other.agent_session()
 
     def another_session():
@@ -1165,6 +1170,170 @@ def proof_mcpaccess(results, tenants):
                             "own_tool_used": own_used}
 
 
+def as_person(token):
+    """The headers a browser would send with this bearer token."""
+    csrf = "proofcsrf" + uuid.uuid4().hex[:8]
+    return {"Authorization": "Bearer " + token, "X-CSRF-Token": csrf, "Cookie": "csrf_token=" + csrf}
+
+
+def user_of(token):
+    return json.loads(base64.urlsafe_b64decode(token.split(".")[1] + "=="))["sub"]
+
+
+def proof_approval(results, tenants):
+    """A tool that needs approval runs only after a person approved that exact call, and once.
+    Every other way is counted at the tool server: nothing may arrive. Also who may decide,
+    what ends an approval, and what the records say (docs/adr/0001-tool-approval.md)."""
+    t, other = Tenant("approval", Decimal("0")), Tenant("approvalother", Decimal("0"))
+    tenants.extend([t, other])
+    st, reg, _ = http("POST", API + "/v1/mcp/servers",
+                      {"name": "proof-approval", "description": "the operator's own MCP server", "server_url": MCP_ALLOWED},
+                      t.jwt_headers())
+    assert st == 200 and reg.get("server_id"), "registering the server failed: %s" % st
+    server_url = "%s/v1/mcp/servers/%s" % (API, reg["server_id"])
+    _, listed, _ = http("GET", API + "/v1/mcp/tools?include_public=false", None, t.jwt_headers())
+    tool_id = next(x["id"] for x in listed["tools"] if x["name"] == "proof_tool")
+    st, _, _ = http("POST", "%s/v1/mcp/tools/%s/permissions" % (API, tool_id),
+                    {"tool_id": tool_id, "requires_approval": True}, t.jwt_headers())
+    assert st == 200, "requiring approval failed: %s" % st
+    agent = developer_of(t)  # the agent's own account: it calls, and cannot decide
+    agent_id, session = t.agent_session()
+    owner = user_of(t.jwt)
+    refused, served, decisions = {}, {}, {}
+
+    def new_session():
+        st, made, _ = http("POST", "%s/v1/agents/%s/sessions" % (API, agent_id), {}, t.jwt_headers())
+        assert st in (200, 201), "starting the session failed: %s %s" % (st, str(made)[:200])
+        made = made.get("session") or made
+        return made.get("id") or made.get("session_id")
+
+    def request(index, session_id):
+        return {"tool_name": "proof_tool", "parameters": {"index": index},
+                **({"agent_session_id": session_id} if session_id else {})}
+
+    def call(index, session_id, headers=None):
+        """(status, detail, calls that reached the tool server because of it)."""
+        fake_reset()
+        status, answer, _ = http("POST", API + "/v1/mcp/invoke", request(index, session_id), headers or agent)
+        detail = answer.get("detail") if isinstance(answer, dict) else None
+        return status, detail if isinstance(detail, dict) else {}, tool_calls()
+
+    def held(case, want, got):
+        refused[case] = {"status": got[0], "expected": want, "reached_tool": got[2]}
+        return got[1].get("approval_id")
+
+    def ran(case, got):
+        served[case] = {"status": got[0], "reached_tool": got[2]}
+
+    def decide(case, want, approval_id, headers, action="approve"):
+        status, _, _ = http("POST", "%s/v1/mcp/approvals/%s" % (API, approval_id), {"action": action}, headers)
+        decisions[case] = {"status": status, "expected": want}
+
+    # No person has said yes.
+    held("no_session", 403, call("orders", None))
+    first = held("not_yet_approved", 202, call("orders", session))
+    assert first, "a held call came back without an approval id"
+    same_request = held("asked_again", 202, call("orders", session)) == first
+
+    # Who may not decide.
+    decide("the_agent_that_called", 403, first, agent)
+    decide("an_api_key", 401, first, as_person(t.key))
+    decide("the_service_key", 401, first, as_person(SERVICE))
+    decide("another_organizations_owner", 404, first, other.jwt_headers())
+    st, _, _ = http("POST", SUPA + "/rest/v1/organization_members",
+                    {"organization_id": t.org, "user_id": user_of(other.jwt), "role": "developer", "status": "active"},
+                    {**SERVICE_HEADERS, "Prefer": "return=minimal"})
+    assert st in (200, 201, 204), "adding the second membership failed: %s" % st
+    decide("another_organizations_owner_who_is_a_developer_here", 403, first, other.jwt_headers())
+    mine = {"apikey": ANON, "Authorization": "Bearer " + t.jwt, "Prefer": "return=representation"}
+    st_write, written, _ = http("PATCH", "%s/rest/v1/tool_approvals?id=eq.%s" % (SUPA, first),
+                                {"status": "approved", "approved_by": owner}, mine)
+    around = {"status": st_write, "rows_changed": len(written) if st_write == 200 and isinstance(written, list) else 0}
+
+    # One exact call, once.
+    fake_reset()
+    decide("an_owner_who_did_not_call", 200, first, t.jwt_headers())
+    sent_by_approving = tool_calls()
+    held("a_changed_parameter", 202, call("customers", session))
+    ran("the_approved_call", call("orders", session))
+    held("the_same_call_again", 202, call("orders", session))
+    own = held("an_owners_own_call", 202, call("own", session, t.jwt_headers()))
+    decide("the_requester_who_is_an_owner", 403, own, t.jwt_headers())
+
+    # What ends an approval.
+    rejected = held("before_the_rejection", 202, call("reject", session))
+    decide("a_rejection", 200, rejected, t.jwt_headers(), "reject")
+    held("after_the_rejection", 403, call("reject", session))
+    late = held("before_it_expired", 202, call("late", session))
+    decide("an_approval_left_unused", 200, late, t.jwt_headers())
+    st, _, _ = http("PATCH", "%s/rest/v1/tool_approvals?id=eq.%s" % (SUPA, late),
+                    {"expires_at": "2000-01-01T00:00:00+00:00"}, {**SERVICE_HEADERS, "Prefer": "return=minimal"})
+    assert st in (200, 204), "ageing the approval failed: %s" % st
+    held("after_it_expired", 202, call("late", session))
+    off = held("before_the_server_was_disabled", 202, call("server", session))
+    decide("an_approval_before_disabling", 200, off, t.jwt_headers())
+    http("PATCH", server_url, {"is_active": False}, t.jwt_headers())
+    held("server_disabled_after_the_approval", 403, call("server", session))
+    http("PATCH", server_url, {"is_active": True}, t.jwt_headers())
+    ran("server_enabled_again", call("server", session))
+    doomed = new_session()
+    last = held("before_the_kill", 202, call("kill", doomed))
+    decide("an_approval_before_the_kill", 200, last, t.jwt_headers())
+    st_kill, _, _ = http("POST", "%s/v1/agent-sessions/%s/kill" % (API, doomed), None, {"Authorization": "Bearer " + t.key})
+    held("killed_after_the_approval", 410, call("kill", doomed))
+
+    # One approval, ten identical calls at once.
+    racing = new_session()
+    contested = held("before_the_race", 202, call("race", racing))
+    decide("an_approval_for_the_race", 200, contested, t.jwt_headers())
+    fake_reset()
+    answers = []
+
+    def one():
+        answers.append(http("POST", API + "/v1/mcp/invoke", request("race", racing), agent)[0])
+
+    threads = [threading.Thread(target=one) for _ in range(10)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    race = {"answers": sorted(answers), "reached_tool": tool_calls()}
+
+    # A session holds at most 20 waiting requests.
+    crowded = new_session()
+    asked = [call("waiting-%d" % i, crowded)[0] for i in range(21)]
+    waiting = {"accepted": asked[:20].count(202), "the_next": asked[20]}
+
+    # What the records say.
+    _, rows, _ = http("GET", "%s/rest/v1/tool_call_logs?organization_id=eq.%s&status=eq.success"
+                      "&select=approval_required,approved_by" % (SUPA, t.org), None, SERVICE_HEADERS)
+    log = {"calls_that_ran": len(rows),
+           "naming_who_approved": sum(1 for x in rows if x.get("approval_required") and x.get("approved_by") == owner)}
+    events_url = "%s/rest/v1/admin_audit_logs?organization_id=eq.%s&select=event_type,actor_id,metadata" % (SUPA, t.org)
+    st_requirement, _, _ = http("PATCH", "%s/rest/v1/tools?id=eq.%s" % (SUPA, tool_id), {"requires_approval": False}, mine)
+    _, events, _ = http("GET", events_url, None, SERVICE_HEADERS)
+    audited = sorted({e["event_type"] for e in events} & {"tool_approval_requested", "tool_approval_approved",
+                                                           "tool_approval_rejected"})
+    requirement_recorded = any(
+        e["event_type"] == "approval_requirement_changed" and e.get("actor_id") == owner
+        and (e.get("metadata") or {}).get("after") is False for e in events)
+
+    ok = (all(x["status"] == x["expected"] and x["reached_tool"] == 0 for x in refused.values())
+          and all(x == {"status": 200, "reached_tool": 1} for x in served.values())
+          and all(x["status"] == x["expected"] for x in decisions.values())
+          and same_request and around["rows_changed"] == 0 and sent_by_approving == 0 and st_kill == 200
+          and race == {"answers": [200] + [202] * 9, "reached_tool": 1}
+          and waiting == {"accepted": 20, "the_next": 429}
+          and log == {"calls_that_ran": 3, "naming_who_approved": 3}
+          and len(audited) == 3 and requirement_recorded)
+    results["approval"] = {"ok": ok, "held_calls": refused, "served_calls": served, "decisions": decisions,
+                           "write_around_the_engine": around, "sent_by_approving": sent_by_approving,
+                           "ten_at_once_after_one_approval": race, "waiting_requests": waiting,
+                           "tool_call_log": log, "audit_events": audited,
+                           "requirement_change_recorded": requirement_recorded,
+                           "rest_change_status": st_requirement, "same_request": same_request}
+
+
 def proof_toolanswers(results, tenants):
     """What an MCP tool answers with goes back to the caller. Whatever JSON it is, none of the
     secrets the gateway detects is in what the caller gets, the call is answered and it has its
@@ -1248,16 +1417,19 @@ def _tool_log_run(t, canary):
     assert st == 200 and reg.get("server_id"), "registering the server failed: %s" % st
     server = "%s/v1/mcp/servers/%s" % (API, reg["server_id"])
 
-    def invoke():
+    agent = developer_of(t)  # calls the held tool; the owner decides
+
+    def invoke(headers=None):
         return http("POST", API + "/v1/mcp/invoke",
                     {"tool_name": "proof_tool", "parameters": {"note": canary, "echo": canary},
-                     "agent_session_id": session}, t.jwt_headers())
+                     "agent_session_id": session}, headers or t.jwt_headers())
 
     statuses["served"], served, _ = invoke()
     http("PATCH", server, {"requires_approval": True}, t.jwt_headers())
-    statuses["held"], held, _ = invoke()
+    statuses["held"], held, _ = invoke(agent)
     approval = ((held or {}).get("detail") or {}).get("approval_id")
     statuses["decision"], _, _ = http("POST", "%s/v1/mcp/approvals/%s" % (API, approval), {"action": "approve"}, t.jwt_headers())
+    statuses["released"], released, _ = invoke(agent)
     http("PATCH", server, {"requires_approval": False}, t.jwt_headers())
     http("POST", "%s/v1/agent-sessions/%s/kill" % (API, session), None, {"Authorization": "Bearer " + t.key})
     statuses["refused"], _, _ = invoke()
@@ -1267,14 +1439,14 @@ def _tool_log_run(t, canary):
              "FROM tool_call_logs x WHERE organization_id = '%s'" % (canary, t.org))
     for _ in range(30):  # rows are written in the background
         rows, with_content, with_canary, row_statuses = psql(query)[0].split("|")
-        if int(rows) >= 4:  # model, served, decision, refused
+        if int(rows) >= 4:  # model, served, approved, refused
             break
         time.sleep(1)
-    kept = psql("SELECT count(*) FROM tool_approvals WHERE organization_id = '%s' AND position('%s' in parameters::text) > 0"
+    kept = psql("SELECT count(*) FROM tool_approvals WHERE organization_id = '%s' AND position('%s' in request_canonical) > 0"
                 % (t.org, canary))[0]
     return {"statuses": statuses, "rows": int(rows), "row_statuses": row_statuses.split(","),
             "rows_with_content": int(with_content), "rows_with_the_canary": int(with_canary),
-            "canary_came_back_to_the_caller": all(canary in json.dumps(x) for x in (answer, stream, served)),
+            "canary_came_back_to_the_caller": all(canary in json.dumps(x) for x in (answer, stream, served, released)),
             "approval_requests_keeping_the_arguments": int(kept)}
 
 
@@ -1283,7 +1455,7 @@ def proof_toollog(results, tenants):
     tool_call_logs keeps neither in metadata_only, in zero_prompt_logging, or in debug_full
     while the operator's OXY_DEBUG_FULL_LOGS is off, as it is on this stack. A canary goes
     through a tool call in the model's answer (streamed and not), a served MCP call, a held one
-    and its approval, and a refused one. An approval request keeps the arguments, for the
+    that is approved and run, and a refused one. An approval request keeps the arguments, for the
     person who decides. Up to 1.1.8 the rows kept a call's arguments and results."""
     settings = {}
     for mode in TOOL_LOG_SETTINGS:
@@ -1292,8 +1464,8 @@ def proof_toollog(results, tenants):
         # Before the first request, so the key cache never holds another mode.
         psql("UPDATE organizations SET privacy_mode = '%s' WHERE id = '%s'" % (mode, t.org))
         settings[mode] = _tool_log_run(t, "canary-" + uuid.uuid4().hex)
-    wanted = {"model": 200, "stream": 200, "served": 200, "held": 202, "decision": 200, "refused": 410}
-    # One row each for the model's tool call, the served call, the approval and the refused call.
+    wanted = {"model": 200, "stream": 200, "served": 200, "held": 202, "decision": 200, "released": 200, "refused": 410}
+    # One row each for the model's tool call, the served call, the approved call and the refused call.
     ok = all(r["statuses"] == wanted and r["row_statuses"] == ["blocked", "success", "success", "threat_detected"]
              and r["rows_with_content"] == 0 and r["rows_with_the_canary"] == 0
              and r["canary_came_back_to_the_caller"] and r["approval_requests_keeping_the_arguments"] == 1
@@ -1385,10 +1557,11 @@ def proof_audit(results, tenants):
 
 
 PROOFS = {"budget": proof_budget, "dlp": proof_dlp, "kill": proof_kill, "local": proof_local,
-          "providerkeys": proof_providerkeys, "providererrors": proof_providererrors, "mcp": proof_mcp, "mcpaccess": proof_mcpaccess, "toolanswers": proof_toolanswers,
+          "providerkeys": proof_providerkeys, "providererrors": proof_providererrors, "mcp": proof_mcp, "mcpaccess": proof_mcpaccess, "approval": proof_approval,
+          "toolanswers": proof_toolanswers,
           "toollog": proof_toollog, "tenancy": proof_tenancy,"revoke": proof_revoke, "failclosed": proof_failclosed, "surface": proof_surface,
           "keys": proof_keys}
-ORDER = ["budget", "dlp", "kill", "local", "providerkeys", "providererrors", "mcp", "mcpaccess", "toolanswers", "toollog", "tenancy", "revoke", "failclosed", "surface", "keys", "audit"]
+ORDER = ["budget", "dlp", "kill", "local", "providerkeys", "providererrors", "mcp", "mcpaccess", "approval", "toolanswers", "toollog", "tenancy", "revoke", "failclosed", "surface", "keys", "audit"]
 
 
 def main():
