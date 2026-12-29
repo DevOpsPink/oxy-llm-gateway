@@ -440,6 +440,10 @@ async def _org_roles(user_id: str) -> Dict[str, str]:
     return {str(row["organization_id"]): row["role"] for row in result.data or []}
 
 
+# Said to the caller and written to the row. Which address, and why, stays in the server's log.
+_ADDRESS_REFUSED = "The tool's MCP server address is not allowed"
+
+
 def _failure_message(error: Exception, tool: Dict, tool_name: str, timeout: int) -> str:
     """Why a sent call failed, for the caller and the audit row. The row is written in every
     privacy mode: it gets no server address, and no secret an error's text carries."""
@@ -521,7 +525,7 @@ async def _invoke_held(
         pinned = await check_outbound_url(tool["mcp_server_url"])
     except OutboundURLRefused as e:
         log.warning("tool_invocation_url_refused", tool_name=invocation.tool_name, reason=str(e))
-        await refuse(502, "server_url_refused", f"MCP server URL not allowed: {e}")
+        await refuse(502, "server_url_refused", _ADDRESS_REFUSED)
     # The last checks before the release: a kill or a pause may have landed meanwhile. The
     # release checks the session again, in the transaction that spends the approval.
     try:
@@ -1123,7 +1127,7 @@ async def invoke_tool(
 
     except OutboundURLRefused as e:
         status = "failed"
-        error_message = f"MCP server URL not allowed: {e}"
+        error_message = _ADDRESS_REFUSED
         log.warning("tool_invocation_url_refused", tool_name=invocation.tool_name, reason=str(e))
         
     except Exception as e:

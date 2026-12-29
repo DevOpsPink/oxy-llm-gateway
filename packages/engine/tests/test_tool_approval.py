@@ -70,6 +70,7 @@ def test_what_is_sent_is_built_from_what_was_stored():
 @pytest.mark.parametrize("char", [
     "\u202e", "\u2066", "\u200b", "\u200f", "\ufeff", "\u007f", "\u0085", "\u2028", "\ue000",
     "\ufe0f", "\u3164", "\U000e0041", "\U000e0100", "\u00a0", "\u2003", "\u3000", "\u2800",
+    "\u05d0", "\u0627", "\u0661",
 ])
 def test_a_person_sees_every_hidden_character(char):
     request = stored({"index": "orders" + char + "x"})
@@ -272,6 +273,16 @@ async def test_why_a_call_failed_names_no_address_and_no_secret(db, monkeypatch,
     [row] = db.rows["tool_call_logs"]
     said = answer.detail + json.dumps(row)
     assert "in-the-path" not in said and "AKIAIOSFODNN7EXAMPLE" not in said
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("needs_a_person", [False, True], ids=["sent-at-once", "held"])
+async def test_a_refused_address_is_not_named_to_the_caller(db, needs_a_person):
+    db.rows["tools"] = [tool(requires_approval=needs_a_person, mcp_server_url="http://10.1.2.3/t/in-the-path")]
+    db.rows["agent_sessions"] = [session_row()]
+    answer = await refused(invoke(), 502)
+    said = json.dumps(answer.detail) + json.dumps(db.rows["tool_call_logs"])
+    assert "10.1.2.3" not in said and "private network" not in said
 
 
 # -------------------------------------------------------------------------- who reads and decides

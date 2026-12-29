@@ -73,6 +73,9 @@ def _hidden(char: str) -> bool:
         return False
     if unicodedata.category(char) in _HIDDEN_CATEGORIES:
         return True
+    # A right-to-left letter or Arabic digit is visible, and reorders what stands around it.
+    if unicodedata.bidirectional(char) in ("R", "AL", "AN"):
+        return True
     code = ord(char)
     return any(low <= code <= high for low, high in _HIDDEN_RANGES)
 
