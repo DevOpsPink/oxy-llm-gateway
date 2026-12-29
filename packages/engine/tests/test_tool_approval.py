@@ -96,6 +96,12 @@ def test_a_request_past_its_time_reads_as_expired():
     assert "\u202e" not in json.dumps(view, ensure_ascii=False) and "parameters" not in view
 
 
+def test_a_tool_name_is_shown_without_hidden_characters():
+    view = approval_view({"status": "pending", "tool_name": "drop\u202eindex", "request_canonical": stored({"a": "b"})})
+    assert view["tool_name"] == "drop\\u202eindex"
+    assert approval_view({"status": "pending", "tool_name": "drop_index"})["tool_name"] == "drop_index"
+
+
 # ----------------------------------------------------------------------- the call that is held
 def held(db, **over):
     db.rows["tools"] = [tool(requires_approval=True, **over)]

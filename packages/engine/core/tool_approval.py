@@ -106,12 +106,13 @@ def effective_status(row: Dict[str, Any], now: Optional[datetime] = None) -> str
 
 
 def approval_view(row: Dict[str, Any]) -> Dict[str, Any]:
-    """What the API tells about a request. The call itself is given only as `shown`."""
+    """What the API tells about a request. The call itself is given only as `shown`, and the
+    tool's name, which its server chose, is written the same way."""
     return {
         "id": row.get("id"),
         "organization_id": row.get("organization_id"),
         "tool_id": row.get("tool_id"),
-        "tool_name": row.get("tool_name"),
+        "tool_name": shown(row.get("tool_name")),
         "agent_session_id": row.get("agent_session_id"),
         "requested_by": row.get("requested_by"),
         "risk_level": row.get("risk_level"),
