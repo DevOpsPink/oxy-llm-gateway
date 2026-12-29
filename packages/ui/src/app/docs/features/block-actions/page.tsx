@@ -71,7 +71,7 @@ export default function BlockActionsDocs() {
                 { action: 'tools / functions', desc: 'A chat request whose tool definitions (name, description, parameters) contain a secret or card number is refused with 451 DLP_BLOCKED before it reaches the provider.' },
                 { action: 'tool_calls arguments', desc: 'Secrets in tool call arguments of a non-streaming chat response are replaced with [REDACTED_<PATTERN>]. The response is not blocked; with an X-Oxy-Session-Id header the call is logged in tool_call_logs.' },
                 { action: 'MCP parameters', desc: 'POST /v1/mcp/invoke with a secret in the parameters is refused with 403 when the tool\'s risk_level is high or critical, and logged with was_blocked=true. Low and medium risk tools still run.' },
-                { action: 'MCP requires_approval', desc: 'A tool with requires_approval answers 202 and creates an approval request that expires after 1 hour. Approving it does not release the call in this build: invoke keeps answering 202.' },
+                { action: 'MCP requires_approval', desc: 'A tool with requires_approval answers 202 and creates a request that waits 1 hour. An owner or admin who did not make the call approves that exact call, and the same invoke, sent again within 10 minutes, runs it once. A changed parameter needs a new approval. A call with a secret in its parameters is refused, not queued.' },
                 { action: 'MCP output', desc: 'Secrets in an MCP tool\'s output are redacted before the result is returned (metadata.was_redacted).' },
                 { action: 'paused agent', desc: 'Chat requests for an agent paused with POST /v1/agents/{agent_id}/pause get 403 agent_suspended (agent_disabled for a disabled agent), and so do MCP tool calls in one of its sessions.' },
                 { action: 'killed session', desc: 'Chat requests with the X-Oxy-Session-Id of a killed session get 410 session_terminated.' },
@@ -149,16 +149,16 @@ export default function BlockActionsDocs() {
     "status": "approval_required",
     "approval_id": "<uuid>",
     "tool_name": "deploy",
-    "message": "This tool requires human approval. Request has been submitted.",
-    "hint": "...",
+    "message": "This call needs a person's approval. It has not run.",
+    "hint": "Poll GET /v1/mcp/approvals/{id}. Once approved, send the same request again within 10 minutes.",
     "retry_after": 30
   }
 }`}
             />
             <p className="text-xs text-slate-600 mt-4">
               A blocked chat request is recorded in the request log with status blocked. When the secret is only in
-              the tool definitions, threat_type in the message currently reads none. A repeat call within 30 minutes
-              while a request is still pending answers 202 with status pending_approval.
+              the tool definitions, threat_type in the message currently reads none. The same call while its request is
+              still waiting answers 202 with status pending_approval, and after a rejection it answers 403 for an hour.
             </p>
           </div>
         </GlassCard>
