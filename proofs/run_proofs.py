@@ -35,6 +35,10 @@ Proofs: what Oxy claims, measured against a recording fake provider.
             call and another tenant's session id are refused; a server that requires
             approval, or is disabled, holds its tools' calls. 0 refused calls reach the
             tool server.
+  toolanswers  An MCP tool answers with secrets of the types the gateway detects, as an
+            object, a list, a string, JSON inside a text field and a number. None of them
+            is in what the caller gets, and every call is answered and has its row in the
+            tool call log. Nor is one in the arguments of a model's tool call.
   toollog   What a tool call carries and returns is not kept in tool_call_logs in
             metadata_only, in zero_prompt_logging, or in debug_full while the
             operator's switch is off: a canary goes through a tool call in the
@@ -72,6 +76,7 @@ Exit status 0 only if every selected proof holds.
 """
 
 import argparse
+import base64
 import json
 import secrets
 import os
@@ -340,9 +345,10 @@ def _luhn_card(prefix="4"):
     return "".join(map(str, digits)) + str((10 - total % 10) % 10)
 
 
-def throwaway_private_key():
+def throwaway_private_key(encrypted=False):
     """A real Ed25519 private key, generated for this run and thrown away."""
-    return subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519"], check=True,
+    lock = ["-aes-256-cbc", "-pass", "pass:" + uuid.uuid4().hex] if encrypted else []
+    return subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", *lock], check=True,
                           capture_output=True, text=True).stdout.strip()
 
 
@@ -1159,6 +1165,69 @@ def proof_mcpaccess(results, tenants):
                             "own_tool_used": own_used}
 
 
+def proof_toolanswers(results, tenants):
+    """What an MCP tool answers with goes back to the caller. Whatever JSON it is, none of the
+    secrets the gateway detects is in what the caller gets, the call is answered and it has its
+    row in the tool call log. The fake tool answers with whatever the call asks it for."""
+    t = Tenant("toolanswers", Decimal("0"))
+    tenants.append(t)
+    st, reg, _ = http("POST", API + "/v1/mcp/servers",
+                      {"name": "proof-answers", "description": "the operator's own MCP server", "server_url": MCP_ALLOWED},
+                      t.jwt_headers())
+    assert st == 200 and reg.get("server_id"), "registering the server failed: %s" % st
+    long_alphabet = string.ascii_letters + string.digits + "-"
+    found = dict(synthetic_secrets(),
+                 openai_project_key_long="sk-proj-" + _rand(20) + "-" + _rand(60, long_alphabet) + "_" + _rand(40),
+                 private_key_encrypted=throwaway_private_key(encrypted=True))
+    shapes = {"object": lambda s: {"note": s}, "list": lambda s: [s], "string": lambda s: s,
+              "json_in_a_text": lambda s: [{"type": "text", "text": json.dumps({"log": "one\n" + s})}]}
+    cases = {}
+    for kind, value in found.items():
+        # What must not come back: the secret, or for a key block a line of its body.
+        needle = value.splitlines()[1] if "PRIVATE KEY" in value else value
+        for shape, make in shapes.items():
+            cases["%s/%s" % (kind, shape)] = (make(value), needle)
+    card = int(found["credit_card"])
+    for shape, answer in (("object", {"card": card}), ("list", [card]), ("number", card)):
+        cases["card_as_a_number/" + shape] = (answer, str(card))
+    cases["private_key/lines"] = ({"lines": found["private_key"].splitlines()}, found["private_key"].splitlines()[1])
+    around = "kept-" + uuid.uuid4().hex  # text beside a key in the same value: the value goes as a whole
+    cases["private_key/with_text_around"] = ({"file": around + "\n" + found["private_key"] + "\nafter"}, around)
+    failed, leaked = {}, []
+    for name, (answer, needle) in cases.items():
+        st, body, _ = http("POST", API + "/v1/mcp/invoke",
+                           {"tool_name": "proof_tool", "parameters": {"answer": answer}}, t.jwt_headers())
+        if st != 200:
+            failed[name] = st
+        elif needle in json.dumps(body):
+            leaked.append(name)
+    rows = 0
+    for _ in range(30):
+        rows = int(psql("SELECT count(*) FROM tool_call_logs WHERE organization_id = '%s'" % t.org)[0])
+        if rows >= len(cases):
+            break
+        time.sleep(1)
+    # The same for the arguments of a model's tool call, which the gateway returns.
+    asked = {"key_block": ({"content": "before\n" + found["private_key"]}, found["private_key"].splitlines()[1]),
+             "jwt_after_a_newline": ({"log": "one\n" + found["jwt"]}, found["jwt"]),
+             "card_as_a_number": ({"card": card}, str(card)),
+             "long_key": ({"key": found["openai_project_key_long"]}, found["openai_project_key_long"])}
+    in_arguments = []
+    for name, (arguments, needle) in asked.items():
+        st, body = t.chat("[args:%s]" % base64.b64encode(json.dumps(arguments).encode()).decode())
+        if st != 200:
+            failed["arguments/" + name] = st
+            continue
+        returned = body["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]
+        json.loads(returned)
+        if needle in returned:
+            in_arguments.append(name)
+    results["toolanswers"] = {"ok": not failed and not leaked and not in_arguments and rows == len(cases),
+                              "answers": len(cases), "secret_types": len(found), "came_back_with_the_secret": leaked,
+                              "tool_call_arguments": len(asked), "arguments_with_the_secret": in_arguments,
+                              "calls_that_failed": failed, "tool_call_log_rows": rows}
+
+
 TOOL_LOG_SETTINGS = ("metadata_only", "zero_prompt_logging", "debug_full")
 
 
@@ -1316,10 +1385,10 @@ def proof_audit(results, tenants):
 
 
 PROOFS = {"budget": proof_budget, "dlp": proof_dlp, "kill": proof_kill, "local": proof_local,
-          "providerkeys": proof_providerkeys, "providererrors": proof_providererrors, "mcp": proof_mcp, "mcpaccess": proof_mcpaccess,
+          "providerkeys": proof_providerkeys, "providererrors": proof_providererrors, "mcp": proof_mcp, "mcpaccess": proof_mcpaccess, "toolanswers": proof_toolanswers,
           "toollog": proof_toollog, "tenancy": proof_tenancy,"revoke": proof_revoke, "failclosed": proof_failclosed, "surface": proof_surface,
           "keys": proof_keys}
-ORDER = ["budget", "dlp", "kill", "local", "providerkeys", "providererrors", "mcp", "mcpaccess", "toollog", "tenancy", "revoke", "failclosed", "surface", "keys", "audit"]
+ORDER = ["budget", "dlp", "kill", "local", "providerkeys", "providererrors", "mcp", "mcpaccess", "toolanswers", "toollog", "tenancy", "revoke", "failclosed", "surface", "keys", "audit"]
 
 
 def main():
