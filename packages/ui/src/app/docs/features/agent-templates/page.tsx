@@ -222,9 +222,11 @@ export default function AgentTemplatesDocs() {
           <div>
             <h3 className="font-semibold text-amber-800 mb-1">Stored, Not Enforced</h3>
             <p className="text-sm text-amber-700">
-              <code>allowed_models</code>, <code>allowed_tools</code>, <code>max_tokens_per_request</code>, the per-session
-              limits and the per-agent <code>budget_limit</code> are saved and returned, but no request path reads them.
-              Spending on <code>/v1/chat/completions</code> is limited by the project&apos;s <code>budget_limit</code>.
+              <code>default_model</code>, <code>allowed_models</code>, <code>allowed_tools</code>,{' '}
+              <code>max_tokens_per_request</code>, the per-session limits and the per-agent <code>budget_limit</code> are
+              saved and returned, but no request path reads them. Each request names its own model. Spending on{' '}
+              <code>/v1/chat/completions</code> is limited by the project&apos;s <code>budget_limit</code>. The usage
+              counters of an agent and of its sessions stay at zero: nothing adds to them yet.
             </p>
           </div>
         </div>
