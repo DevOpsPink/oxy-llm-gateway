@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.1.11] - 2026-12-29
+
+A security fix: a secret could still reach the caller in what the gateway returns. Upgrade recommended. 1.1.10 and earlier are affected.
+
+### Security
+- A tool's answer (`/v1/mcp/invoke`) and the arguments of a model's tool call (`/v1/chat/completions`, not streamed) could reach the caller with a secret in them, whole or in part, in some cases although the call was reported as redacted.
+- Some answers that held a secret failed with a `500` after the tool had run, and left no row in the tool call log. An answer that cannot be cleaned is now replaced by `{"redacted": true}`. A call that ran is logged before its answer is built, so an answer that cannot be sent no longer takes its row with it.
+- A private key is now removed together with the whole value that holds it, as the audit log already did.
+- Detection now covers the longer OpenAI keys (`sk-proj-`, `sk-svcacct-`, `sk-admin-`), encrypted and PGP private keys, and the `END` line of a key on its own.
+
+### Changed
+- The wider patterns apply to requests too: a key whose DLP mode is `block` (the default) now refuses a request that carries one of these, and a high-risk or critical MCP tool refuses it as a parameter.
+
+### Upgrading
+- No database change and no new setting. Upgrade with `docker compose up -d --build` (production: `docker compose -f docker-compose.prod.yml up -d --build`).
+- Treat a secret that a tool returned through `/v1/mcp/invoke`, or that a model put into a tool call, before the upgrade as seen by the caller, and rotate it.
+- A client that reads these values should expect `[REDACTED_PRIVATE_KEY]` in place of a whole value that held a key, and `{"redacted": true}` in place of an answer that could not be cleaned.
+
 ## [1.1.10] - 2026-12-28
 
 The production stack of `DEPLOY.md` step 5 (`docker-compose.prod.yml`) comes up. In no release from 1.0.0 to 1.1.9 did it.
