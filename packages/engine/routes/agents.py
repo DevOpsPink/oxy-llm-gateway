@@ -29,6 +29,7 @@ import structlog
 from core import SUPABASE_KEY
 from core import log, resources, SUPABASE_URL
 from core.control import cache_agent_status, cache_org_status, mark_session_terminated
+from core.tool_approval import effective_status
 from dependencies import get_supabase_headers
 
 # ============================================================================
@@ -617,12 +618,43 @@ async def get_session(
     
     # Get tool calls for this session
     tool_calls = await resources.supabase.table("tool_call_logs").select(
-        "id, tool_name, status, duration_ms, threat_detected, started_at"
+        "id, tool_name, status, duration_ms, threat_detected, started_at, "
+        "was_blocked, error_message, approval_required, approved_by, approved_at"
     ).eq("agent_session_id", session_id).order("started_at", desc=True).limit(100).execute()
-    
+
+    # What a person decided is listed apart from what ran: an approval runs nothing, and a
+    # call has run only when it has a row above. Owners and admins see every request of the
+    # session, anyone else their own.
+    role = await resources.supabase.table("organization_members").select("role").eq(
+        "organization_id", organization_id
+    ).eq("user_id", auth["user_id"]).eq("status", "active").limit(1).execute()
+    query = resources.supabase.table("tool_approvals").select(
+        "id, tool_name, status, requested_by, created_at, expires_at, "
+        "approved_by, approved_at, used_at, outcome, tool_call_log_id"
+    ).eq("agent_session_id", session_id).eq("organization_id", organization_id)
+    if not role.data or role.data[0].get("role") not in ("owner", "admin"):
+        query = query.eq("requested_by", auth["user_id"])
+    approvals = await query.order("created_at", desc=True).limit(100).execute()
+
     return {
         "session": result.data,
-        "tool_calls": tool_calls.data or []
+        "tool_calls": tool_calls.data or [],
+        "approvals": [
+            {
+                "id": row.get("id"),
+                "tool_name": row.get("tool_name"),
+                "status": effective_status(row),
+                "requested_by": row.get("requested_by"),
+                "created_at": row.get("created_at"),
+                "expires_at": row.get("expires_at"),
+                "decided_by": row.get("approved_by"),
+                "decided_at": row.get("approved_at"),
+                "used_at": row.get("used_at"),
+                "outcome": row.get("outcome"),
+                "tool_call_id": row.get("tool_call_log_id"),
+            }
+            for row in approvals.data or []
+        ],
     }
 
 

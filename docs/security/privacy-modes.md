@@ -8,11 +8,11 @@ Oxy supports configurable logging modes to control what is stored. Defaults are 
 - **debug_full**: May log prompts/responses for troubleshooting. Requires `OXY_DEBUG_FULL_LOGS` enabled and explicit privacy_mode=debug_full; use only in non-sensitive contexts.
 
 ## Tool calls in the audit log
-A tool call's arguments and result are the caller's content, as a prompt is. `tool_call_logs` records the tool's name, the status, the threat found, the timing and the gateway's own note on a refusal, a failure or an approval decision in every mode, and the arguments and result only in `debug_full` with `OXY_DEBUG_FULL_LOGS` enabled, with detected secrets redacted. This holds for the gateway and for the MCP routes, which write the table through one function; a streamed answer writes no row. `tests/test_tool_call_log_privacy.py` plants a canary in an argument and in a result and reads every row written, and the `toollog` proof (`proofs/run_proofs.py`) does the same on a running stack.
+A tool call's arguments and result are the caller's content, as a prompt is. `tool_call_logs` records the tool's name, the status, the threat found, the timing and the gateway's own note on a refusal or a failure in every mode, and the arguments and result only in `debug_full` with `OXY_DEBUG_FULL_LOGS` enabled, with detected secrets redacted. This holds for the gateway and for the MCP routes, which write the table through one function; a streamed answer writes no row. `tests/test_tool_call_log_privacy.py` plants a canary in an argument and in a result and reads every row written, and the `toollog` proof (`proofs/run_proofs.py`) does the same on a running stack.
 
 ### What is kept in every mode
 Two places keep content of a run whatever the mode, because they are there to be read back:
-- An approval request (`tool_approvals.parameters`) keeps the call's arguments as they were sent, secrets included: the person who decides has to read them. It stays after the decision and after the request expires. A rejection keeps the reviewer's reason beside it (`rejection_reason`).
+- An approval request (`tool_approvals`) keeps the call's arguments as they were sent: the person who decides has to read them. A call that the secret scan flags is refused and not queued. It stays after the decision and after the request expires. A rejection keeps the reviewer's reason beside it (`rejection_reason`).
 - An agent session keeps what your own code writes on it: `name`, `initial_context` and `metadata` when the session is opened, `final_output` when it is completed. They are your record of the run; the gateway copies no traffic into them.
 
 Put nothing into them that the mode is meant to keep out of your database.

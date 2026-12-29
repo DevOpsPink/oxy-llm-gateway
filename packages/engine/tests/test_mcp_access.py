@@ -15,6 +15,7 @@ Up to 1.1.7:
 """
 import ipaddress
 import itertools
+import json
 import re
 import uuid
 from pathlib import Path
@@ -88,6 +89,10 @@ class Query:
         self.count = count
         return self
 
+    def in_(self, column, values):
+        self.filters.append(("in", column, [_text(v) for v in values]))
+        return self
+
     def eq(self, column, value):
         self.filters.append("%s.eq.%s" % (column, _text(value)))
         return self
@@ -113,8 +118,14 @@ class Query:
         return self
 
     def _match(self, row):
-        return all(any(_term(row, t) for t in _terms(f[1])) if isinstance(f, tuple) else _term(row, f)
-                   for f in self.filters)
+        def one(f):
+            if not isinstance(f, tuple):
+                return _term(row, f)
+            if f[0] == "in":
+                return _text(row.get(f[1])) in f[2]
+            return any(_term(row, t) for t in _terms(f[1]))
+
+        return all(one(f) for f in self.filters)
 
     async def execute(self):
         if self.name in self.db.down:
@@ -137,12 +148,17 @@ class Query:
 class Db:
     def __init__(self):
         self.rows, self.down, self.ids = {}, set(), itertools.count(1)
+        # What the database's functions answer, by name, and what they were asked.
+        self.answers, self.asked = {}, []
 
     def table(self, name):
         return Query(self, name)
 
-    async def rpc(self, *a, **kw):
-        return None
+    async def rpc(self, name, params=None):
+        if name in self.down:
+            raise RuntimeError("%s cannot be called" % name)
+        self.asked.append((name, params))
+        return type("R", (), {"data": self.answers.get(name)})
 
 
 class Answer:
@@ -191,7 +207,7 @@ class ToolServer:
         return False
 
     async def post(self, url, **kw):
-        ToolServer.calls.append((url, kw.get("json")))
+        ToolServer.calls.append((url, kw["json"] if "json" in kw else kw.get("content")))
         return Answer({"result": "ok"})
 
 
@@ -524,8 +540,10 @@ def server_and_tool(**server):
 async def test_a_server_that_requires_approval_holds_its_tools_calls(db):
     db.rows["mcp_servers"], db.rows["tools"] = server_and_tool(requires_approval=True)
     db.rows["agent_sessions"] = [session_row()]
-    await refused(call(SESSION), 202)
-    assert ToolServer.calls == [] and len(db.rows["tool_approvals"]) == 1
+    db.answers["fn_claim_tool_approval"] = {"outcome": "created", "approval_id": "approval-1"}
+    answer = await call(SESSION)
+    assert answer.status_code == 202 and json.loads(answer.body)["detail"]["approval_id"] == "approval-1"
+    assert ToolServer.calls == [] and [name for name, _ in db.asked] == ["fn_claim_tool_approval"]
 
 
 @pytest.mark.asyncio
