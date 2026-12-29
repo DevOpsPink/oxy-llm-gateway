@@ -56,7 +56,13 @@ export async function authenticatedFetch(
   
   // CRITICAL: Add CSRF token for state-mutating operations
   if (isStateMutating) {
-    const csrfToken = getCookie('csrf_token')
+    let csrfToken = getCookie('csrf_token')
+    if (!csrfToken) {
+      // The engine sets the cookie on a request that carries credentials, and refuses a change
+      // without it. A browser that has not asked it anything yet has none: ask once first.
+      await fetch(`${process.env.NEXT_PUBLIC_API_URL}/health`, { credentials: 'include' })
+      csrfToken = getCookie('csrf_token')
+    }
     if (csrfToken) {
       headers.set('X-CSRF-Token', csrfToken)
     }

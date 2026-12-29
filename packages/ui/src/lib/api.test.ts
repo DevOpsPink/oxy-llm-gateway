@@ -1,6 +1,44 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { handleApiError, paymentRequiredNotice } from './api'
+import { authenticatedFetch, handleApiError, paymentRequiredNotice } from './api'
+
+describe('authenticatedFetch', () => {
+  afterEach(() => {
+    document.cookie = 'csrf_token=; max-age=0'
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
+  })
+
+  // The engine's part: it sets the cookie on a request that carries credentials.
+  const engine = () => {
+    vi.stubEnv('NEXT_PUBLIC_API_URL', 'http://engine')
+    const fetch = vi.fn(async (url: string, options?: RequestInit) => {
+      if (options?.credentials === 'include') document.cookie = 'csrf_token=from-the-engine'
+      return new Response('{}')
+    })
+    vi.stubGlobal('fetch', fetch)
+    return fetch
+  }
+
+  it('gets the cookie first when the browser has none, so the first change is not refused', async () => {
+    const fetch = engine()
+    await authenticatedFetch('http://engine/management/project', { method: 'POST' }, 'token')
+
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      'http://engine/health',
+      'http://engine/management/project',
+    ])
+    expect(new Headers(fetch.mock.calls[1][1]?.headers).get('X-CSRF-Token')).toBe('from-the-engine')
+  })
+
+  it('asks nothing extra for a read, or when the cookie is there', async () => {
+    const fetch = engine()
+    await authenticatedFetch('http://engine/v1/agents', {}, 'token')
+    await authenticatedFetch('http://engine/v1/agents', { method: 'POST' }, 'token')
+
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+})
 
 describe('handleApiError', () => {
   const answer = (status: number, body: unknown) => new Response(JSON.stringify(body), { status })
