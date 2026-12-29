@@ -37,6 +37,9 @@ const fetchMock = vi.fn()
 beforeEach(() => {
   fetchMock.mockReset()
   global.fetch = fetchMock
+  // A browser that has reached the engine holds its cookie. Without one, the request helper
+  // asks the engine for it first, which would take the first of the answers planted here.
+  document.cookie = 'csrf_token=test-token'
 })
 
 describe('the approval page', () => {
