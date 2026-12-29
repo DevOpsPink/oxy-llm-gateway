@@ -8,6 +8,7 @@ import json
 import uuid
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi import BackgroundTasks, HTTPException
 
@@ -254,6 +255,23 @@ async def test_a_failed_call_leaves_its_row(db, monkeypatch):
     bt = BackgroundTasks()
     await refused(invoke(session=None, bt=bt), 502)
     assert [r["status"] for r in db.rows["tool_call_logs"]] == ["failed"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [
+    httpx.ConnectError("refused"), RuntimeError("bad key AKIAIOSFODNN7EXAMPLE in the reply"),
+], ids=["cannot-connect", "secret-in-the-text"])
+async def test_why_a_call_failed_names_no_address_and_no_secret(db, monkeypatch, error):
+    db.rows["tools"] = [tool(mcp_server_url="https://own.example.com/t/in-the-path")]
+
+    async def fails(self, url, **kw):
+        raise error
+
+    monkeypatch.setattr(ToolServer, "post", fails)
+    answer = await refused(invoke(session=None), 502)
+    [row] = db.rows["tool_call_logs"]
+    said = answer.detail + json.dumps(row)
+    assert "in-the-path" not in said and "AKIAIOSFODNN7EXAMPLE" not in said
 
 
 # -------------------------------------------------------------------------- who reads and decides

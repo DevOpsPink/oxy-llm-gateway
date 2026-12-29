@@ -441,14 +441,16 @@ async def _org_roles(user_id: str) -> Dict[str, str]:
 
 
 def _failure_message(error: Exception, tool: Dict, tool_name: str, timeout: int) -> str:
-    """Why a sent call failed, for the caller and the audit row."""
+    """Why a sent call failed, for the caller and the audit row. The row is written in every
+    privacy mode: it gets no server address, and no secret an error's text carries."""
     if isinstance(error, httpx.ConnectError):
         log.error("tool_invocation_connect_failed", tool_name=tool_name, mcp_url=tool["mcp_server_url"])
-        return f"Cannot connect to MCP server at {tool['mcp_server_url']}"
+        return "Cannot connect to the tool's MCP server"
     if isinstance(error, httpx.TimeoutException):
         log.error("tool_invocation_timeout", tool_name=tool_name)
         return f"Tool execution timed out after {timeout}s"
-    message = str(error)[:200]
+    cleaned = redact_value(str(error))
+    message = cleaned[:200] if isinstance(cleaned, str) else "the error's text is withheld"
     if isinstance(error, httpx.HTTPStatusError):
         log.error("tool_invocation_http_error", tool_name=tool_name, error=message)
     else:
