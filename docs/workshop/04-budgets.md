@@ -23,7 +23,7 @@ oxy -s -w '\nHTTP %{http_code}\n' localhost:8000/v1/chat/completions \
 **Expected output:**
 
 ```
-{"detail":{"error":{"code":"BUDGET_EXCEEDED","message":"Budget limit of $0.01 exceeded.","hint":"Ask an operator to raise the project's budget_limit. Do not retry until it changes.","context":{"budget_limit":0.01,"current_spend":0.000629}}}}
+{"detail":{"error":{"code":"BUDGET_EXCEEDED","message":"Budget limit of $0.01 exceeded.","hint":"Ask an operator to raise the project's budget_limit. Do not retry until it changes.","context":{"budget_limit":0.01,"current_spend":0.000579}}}}
 HTTP 402
 ```
 
@@ -40,10 +40,10 @@ docker compose logs --no-log-prefix engine | grep '"budget_reserved"' | tail -1 
 **Expected output:**
 
 ```
-{"amount":"0.037500","new_spend":"0.038004"}
+{"amount":"0.023750","new_spend":"0.024254"}
 ```
 
-The gateway set aside 3.75 cents for a single `gpt-4o` request: its estimate of the most the request could cost, worked out from the model's prices in the engine's pricing table. Against a one-cent budget that reservation cannot fit, so step 2 was refused before anything was called. A cheaper model reserves less:
+The gateway set aside 2.375 cents for a single `gpt-4o` request: its estimate of the most the request could cost, worked out from the model's prices in the engine's pricing table. Against a one-cent budget that reservation cannot fit, so step 2 was refused before anything was called. A cheaper model reserves less:
 
 ```bash
 oxy -s -o /dev/null -w 'HTTP %{http_code}\n' localhost:8000/v1/chat/completions \
@@ -56,7 +56,7 @@ docker compose logs --no-log-prefix engine | grep '"budget_reserved"' | tail -1 
 
 ```
 HTTP 200
-{"amount":"0.001425","new_spend":"0.002054"}
+{"amount":"0.001425","new_spend":"0.002004"}
 ```
 
 That reservation fits, so the request went through. `new_spend` is what was spent plus what is reserved at that moment; once the answer is settled, only its real cost stays.
@@ -77,7 +77,7 @@ Reserving is one atomic step in Redis: a single Lua script checks the limit and 
 
 ## Check yourself
 
-- The project has spent 0.06 cents of a one-cent budget. Why is a `gpt-4o` request refused? (Its reservation, 3.75 cents, does not fit in what is left.)
+- The project has spent 0.06 cents of a one-cent budget. Why is a `gpt-4o` request refused? (Its reservation, 2.375 cents, does not fit in what is left.)
 - Two services share the project with different keys, and one of them uses the budget up. What does the other get? (402 as well: the budget belongs to the project, not to the key.)
 - Is a budget reset at the start of a month? (No. It is the project's total spend; the README says "nothing resets it".)
 

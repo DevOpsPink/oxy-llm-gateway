@@ -4,6 +4,12 @@
 
 A tool that needs approval now runs: once, for the exact call a person approved. Design and limits: `docs/adr/0001-tool-approval.md`.
 
+Read before upgrading, the way requests are priced changed:
+- A model the price table does not know counts at the dearest input and output rates in the table (before: $10 and $30 per million). If `OPENAI_API_BASE` points at another provider, give your models their prices in `MODEL_PRICES`, for example `MODEL_PRICES=my-model=1.25/10`; the engine logs `unknown_model_pricing` once for each model that has none. Local models are priced as before.
+- A request with a `service_tier` other than `auto`, `default` or `flex` is refused with 400. An answer the provider says it served on a dearer tier counts at the dearest rates.
+- The table has the providers' current models and their prices, read on 2026-12-31. `gpt-4o` is now $2.50 and $10 per million (was $5 and $15) and `claude-opus-4-6` $5 and $25 (was $15 and $75).
+- Token counts follow what the providers bill: Gemini thinking and tool-use tokens, Anthropic cache reads and writes, also in streams, and input written to a provider's cache above the input price.
+
 ### Added
 - A call to a tool that needs approval (`requires_approval` on the tool or its MCP server) answers 202 with an `approval_id`. Once an owner or admin of the organization approves it (`POST /v1/mcp/approvals/{id}`), the same `/v1/mcp/invoke` answers 200 and the tool gets the call. A changed parameter, a second use, a rejection or an expiry sends nothing.
 - The dashboard lists the requests at `/dashboard/approvals` and shows each exact call with the decision and what became of it.

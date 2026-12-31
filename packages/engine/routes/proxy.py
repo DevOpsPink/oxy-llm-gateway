@@ -1582,6 +1582,8 @@ async def chat_completions_proxy(
     cleaned = clean_name(model)
     model_refused = not cleaned or cleaned != model
     model = cleaned or "unknown"
+    # Only the tiers billed at or below the table's price are passed to a provider.
+    tier_refused = provider_kwargs.get("service_tier") not in (None, "auto", "default", "flex")
     
     # Short-circuit healthcheck (no provider call). Answered by the gateway itself,
     # and audited like any other request.
@@ -1723,8 +1725,8 @@ async def chat_completions_proxy(
             agent_id=agent_id,
             session_id=session_id,
             model=model,
-            provider="blocked" if dlp_mode == "block" or model_refused else provider_name,
-            status="blocked" if dlp_mode == "block" or model_refused else "success",
+            provider="blocked" if dlp_mode == "block" or model_refused or tier_refused else provider_name,
+            status="blocked" if dlp_mode == "block" or model_refused or tier_refused else "success",
             threat="blocked" if dlp_mode == "block" else "detected",
             threat_type=threat_type,
             prompt_tokens=0,
@@ -1761,6 +1763,18 @@ async def chat_completions_proxy(
         return JSONResponse(status_code=400, content={"error": {
             "code": "invalid_request",
             "message": f"model must be a string of 1 to {MODEL_NAME_LIMIT} characters, none of them a control character.",
+        }})
+
+    if tier_refused:
+        if not threat_detected:  # a finding has its row already
+            await record_blocked_request(
+                key_data=key_data, model=model, messages=messages, reason="invalid_request",
+                request_start_ms=request_start_ms, agent_id=agent_id, session_id=session_id,
+            )
+        return JSONResponse(status_code=400, content={"error": {
+            "code": "invalid_request",
+            "message": "service_tier must be 'auto', 'default' or 'flex'.",
+            "hint": "Leave service_tier out, or send 'default' or 'flex'. Do not retry with this value.",
         }})
 
     # Budget reservation. Fails closed: a budget that cannot be checked is not
@@ -1993,7 +2007,8 @@ async def chat_completions_proxy(
         usage = cached_response_data.get("usage", {}) or {}
         prompt_tokens = usage.get("prompt_tokens", 0)
         completion_tokens = usage.get("completion_tokens", 0)
-        cost = calculate_cost(model, prompt_tokens, completion_tokens)
+        cost = calculate_cost(model, prompt_tokens, completion_tokens, usage=usage,
+                              service_tier=cached_response_data.get("service_tier"))
         
         bt.add_task(
             record_request,
@@ -2056,7 +2071,8 @@ async def chat_completions_proxy(
             # What the stream has shown so far. settle() reads it after the last byte,
             # or after the client is gone.
             seen = {"text": {}, "calls": {}, "prompt_tokens": 0, "completion_tokens": 0,
-                    "started": False, "output": False, "usage": False, "end": None}
+                    "started": False, "output": False, "usage": False, "end": None,
+                    "reported": None, "tier": None}
 
             async def stream_with_tracking():
                 """
@@ -2085,10 +2101,12 @@ async def chat_completions_proxy(
                                     if delta.get("content"):
                                         seen["text"][number] = seen["text"].get(number, "") + delta["content"]
                                     collect_tool_fragments(seen["calls"], number, delta)
+                                seen["tier"] = chunk_json.get("service_tier") or seen["tier"]
                                 # Check for usage in final chunk
                                 usage = chunk_json.get("usage", {})
                                 if usage:
                                     seen["usage"] = True
+                                    seen["reported"] = usage
                                     seen["prompt_tokens"] = usage.get("prompt_tokens", seen["prompt_tokens"])
                                     seen["completion_tokens"] = usage.get("completion_tokens", seen["completion_tokens"])
                             except json.JSONDecodeError:
@@ -2165,7 +2183,8 @@ async def chat_completions_proxy(
                 if prompt_tokens == 0 and seen["started"]:
                     total_input = sum(len(str(m.get("content", ""))) for m in messages)
                     prompt_tokens = max(1, total_input // 4)
-                cost = calculate_cost(model, prompt_tokens, completion_tokens)
+                cost = calculate_cost(model, prompt_tokens, completion_tokens,
+                                      usage=seen["reported"], service_tier=seen["tier"])
                 # A stream cut before the provider said what it used may have generated more
                 # than arrived here: it is not charged less than what was reserved for it.
                 if end != "complete" and seen["started"] and not seen["usage"]:
@@ -2250,7 +2269,8 @@ async def chat_completions_proxy(
             usage = response_data.get("usage", {})
             prompt_tokens = usage.get("prompt_tokens", 0)
             completion_tokens = usage.get("completion_tokens", 0)
-            cost = calculate_cost(model, prompt_tokens, completion_tokens)
+            cost = calculate_cost(model, prompt_tokens, completion_tokens, usage=usage,
+                                  service_tier=response_data.get("service_tier"))
             
             # =================================================================
             # 🆕 TOOL CALL DLP SCANNING (AGENT SECURITY)
