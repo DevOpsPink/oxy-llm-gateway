@@ -5,6 +5,7 @@
 A tool that needs approval now runs: once, for the exact call a person approved. Design and limits: `docs/adr/0001-tool-approval.md`.
 
 Read before upgrading, the way requests are priced changed:
+- The budget reserves from a request's size and the output limit it sets (`max_tokens`, `max_completion_tokens`, times `n`), not only from the number of messages: a long prompt, a large limit or an image can now be refused with 402 where it was admitted before. The input is never reserved below the old estimate. An image is reserved at 10,000 tokens (50,000 for `gpt-4o-mini`) and a file or document at 50,000 on top of its bytes, whatever they hold. A request that sets no limit is reserved at 2,000 output tokens (4,096 for Anthropic and Gemini) and can cost more than was reserved.
 - A model the price table does not know counts at the dearest input and output rates in the table (before: $10 and $30 per million). If `OPENAI_API_BASE` points at another provider, give your models their prices in `MODEL_PRICES`, for example `MODEL_PRICES=my-model=1.25/10`; the engine logs `unknown_model_pricing` once for each model that has none. Local models are priced as before.
 - A request with a `service_tier` other than `auto`, `default` or `flex` is refused with 400. An answer the provider says it served on a dearer tier counts at the dearest rates.
 - The table has the providers' current models and their prices, read on 2026-12-31. `gpt-4o` is now $2.50 and $10 per million (was $5 and $15) and `claude-opus-4-6` $5 and $25 (was $15 and $75).
@@ -17,7 +18,7 @@ Read before upgrading, the way requests are priced changed:
 - A request waits 1 hour; an approval has to be used within 10 minutes; a rejection holds for 1 hour; a session holds at most 20 waiting requests (429).
 - The tool call log has a row for a call that was sent or refused; the row of an approved call is written before it is sent and names who approved it. A session's view lists `approvals` and `tool_calls` apart.
 - A database trigger records every change of an approval requirement, also one made around the engine.
-- A new proof, `approval`, makes 17 proofs; 19 new planted violations make 61. The `cachemode` proof and its planted violation make 18 and 62. 1158 offline engine tests.
+- A new proof, `approval`, makes 17 proofs; 19 new planted violations make 61. The `cachemode` proof and its planted violation make 18 and 62. The `budget` proof also sends a request too large for its budget, and a planted violation that ignores the request's size makes 63. 1188 offline engine tests.
 - `status.json` names the secret types the DLP proof sent (`dlp.secret_type_names`), next to their count.
 - A planted violation now has three outcomes: caught, missed, or the proof did not finish. A proof that raises reaches no verdict, fails the run under that name with the end of its error output, and no longer stops the proofs after it. The public summary and the status page name only what raised and where; keys and tokens are removed from the error and the traceback the run keeps.
 
