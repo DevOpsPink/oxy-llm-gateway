@@ -19,7 +19,7 @@ The last two badges are not typed by hand: they are CI's proofs over the last 30
 
 A complete control plane for LLM traffic, split across:
 
-- **`packages/engine`** — FastAPI gateway exposing an OpenAI-compatible `/v1/chat/completions` endpoint with provider routing (OpenAI, Anthropic, Gemini, and any OpenAI-compatible endpoint through `OPENAI_API_BASE`), per-project budgets, response caching, DLP, kill switch, audit logs, and cost attribution. 1230 offline unit tests.
+- **`packages/engine`** — FastAPI gateway exposing an OpenAI-compatible `/v1/chat/completions` endpoint with provider routing (OpenAI, Anthropic, Gemini, and any OpenAI-compatible endpoint through `OPENAI_API_BASE`), per-project budgets, response caching, DLP, kill switch, audit logs, and cost attribution. 1253 offline unit tests.
 - **`packages/ui`** — Next.js dashboard for keys, agents, budgets, privacy modes, audit logs, billing, intelligence, and playground.
 - **`db/`** — Postgres golden schema plus a Supabase-compatibility shim so the same code runs on either a hosted Supabase project or a local self-hosted stack.
 - **`docker-compose.yml`** — the local stack: Postgres, PostgREST, GoTrue (auth), Mailpit (local mail for magic links), nginx (URL-shape adapter), Redis, the engine with six background workers, and the UI.
@@ -53,7 +53,7 @@ oxy() { printf 'header = "Authorization: Bearer %s"\n' "$OXY_API_KEY" | curl --c
 oxy -X POST http://localhost:8000/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "gpt-4.1-mini",
+    "model": "gpt-6-luna",
     "messages": [{"role": "user", "content": "hello"}]
   }'
 ```
@@ -83,19 +83,19 @@ oxy() { printf 'header = "Authorization: Bearer %s"\n' "$OXY_API_KEY" | curl --c
 # 1. A request through the gateway; the fake provider answers
 oxy -s -w '\nHTTP %{http_code}\n' localhost:8000/v1/chat/completions \
   -H 'Content-Type: application/json' \
-  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hello"}]}'
+  -d '{"model":"gpt-6-luna","messages":[{"role":"user","content":"hello"}]}'
 
 # 2. The same request carrying a GitHub token, made up on the spot: DLP refuses it (451)
 oxy -s -w '\nHTTP %{http_code}\n' localhost:8000/v1/chat/completions \
   -H 'Content-Type: application/json' \
-  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"deploy with ghp_'"$(openssl rand -hex 18)"'"}]}'
+  -d '{"model":"gpt-6-luna","messages":[{"role":"user","content":"deploy with ghp_'"$(openssl rand -hex 18)"'"}]}'
 
 # 3. Kill the demo agent session, then send one more request in it (410)
 oxy -s -w '\nHTTP %{http_code}\n' -X POST localhost:8000/v1/agent-sessions/$OXY_SESSION_ID/kill
 oxy -s -w '\nHTTP %{http_code}\n' localhost:8000/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -H "X-Oxy-Agent-Id: $OXY_AGENT_ID" -H "X-Oxy-Session-Id: $OXY_SESSION_ID" \
-  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"next step"}]}'
+  -d '{"model":"gpt-6-luna","messages":[{"role":"user","content":"next step"}]}'
 ```
 <!-- codespace-requests:end -->
 
@@ -231,7 +231,7 @@ Every number in this table, except in a row that names its own run, comes from o
 - Frontend: Next.js 16 (App Router, Turbopack), TypeScript strict, supabase-js + `@supabase/ssr`, Radix UI primitives, Tailwind
 - Data: Postgres 16, PostgREST 12, GoTrue (Supabase Auth) v2
 - Infra: docker-compose, nginx (path adapter), Caddy for TLS
-- Tests: pytest (1233 offline tests), Playwright + Vitest on the UI
+- Tests: pytest (1253 offline tests), Playwright + Vitest on the UI
 
 ## Repository layout
 
@@ -256,7 +256,7 @@ oxy/
 ## Running the tests
 
 ```bash
-make test-core          # 1230 offline unit tests, about ten seconds
+make test-core          # 1253 offline unit tests, about ten seconds
 make test-integration   # requires a running engine + live external services
 ```
 
