@@ -1,8 +1,9 @@
 name: CI
 
-# Every change to main and every pull request: the engine's offline tests and
-# documentation checks, the UI's type check, lint, unit tests and production
-# build, the whole stack brought up from a clean checkout with
+# Every change to main and every pull request into main or a release branch (a
+# change to a release is otherwise untested until it is merged): the engine's
+# offline tests and documentation checks, the UI's type check, lint, unit tests
+# and production build, the whole stack brought up from a clean checkout with
 # `docker compose up` and driven end to end by scripts/stack_smoke.sh, and the
 # proofs (proofs/run_proofs.py) measured against a recording fake provider, each
 # also shown the bug it exists to catch (proofs/plant_violations.py).
@@ -10,7 +11,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, "release/**"]
   # Daily, so the proofs hold on fresh images and dependencies too, and the
   # status branch (.github/workflows/status.yml) counts green days.
   schedule:
