@@ -168,6 +168,30 @@ async def test_the_refusal_says_how_to_allow_the_server_and_the_log_alone_keeps_
 
 
 @pytest.mark.asyncio
+async def test_a_failed_discovery_repeats_no_secret_from_the_errors_text(env):
+    async def fails(self, url, **kw):
+        # Far enough in that cutting the text first would leave the start of the key
+        raise RuntimeError("x" * 85 + " AKIAIOSFODNN7EXAMPLE in the reply")
+
+    logged = []
+
+    class Log:
+        def error(self, event, **kw):
+            logged.append(kw.get("error", ""))
+
+        def info(self, event, **kw):
+            pass
+
+    env.setattr(Recorder, "get", fails)
+    env.setattr(mcp, "log", Log())
+    with pytest.raises(HTTPException) as exc:
+        await mcp.register_mcp_server(registration("https://tools.example.com"), BackgroundTasks(), auth=AUTH)
+    assert exc.value.status_code == 400 and "AKIA" not in exc.value.detail
+    assert logged and "AKIA" not in logged[0]
+    assert not resources.supabase.inserted
+
+
+@pytest.mark.asyncio
 async def test_a_public_server_is_fetched_at_the_address_that_was_checked(env):
     out = await mcp.register_mcp_server(registration("https://tools.example.com"), BackgroundTasks(), auth=AUTH)
     assert out["success"] is True and out["tools"] == ["search"]
