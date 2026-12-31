@@ -19,7 +19,7 @@ Read before upgrading, the way requests are priced changed:
 - A request waits 1 hour; an approval has to be used within 10 minutes; a rejection holds for 1 hour; a session holds at most 20 waiting requests (429).
 - The tool call log has a row for a call that was sent or refused; the row of an approved call is written before it is sent and names who approved it. A session's view lists `approvals` and `tool_calls` apart.
 - A database trigger records every change of an approval requirement, also one made around the engine.
-- A new proof, `approval`, makes 17 proofs; 19 new planted violations make 61. The `cachemode` proof and its planted violation make 18 and 62. The `budget` proof also sends a request too large for its budget, and a planted violation that ignores the request's size makes 63. 1233 offline engine tests.
+- A new proof, `approval`, makes 17 proofs; 19 new planted violations make 61. The `cachemode` proof and its planted violation make 18 and 62. The `budget` proof also sends a request too large for its budget, and a planted violation that ignores the request's size makes 63. 1257 offline engine tests.
 - `status.json` names the secret types the DLP proof sent (`dlp.secret_type_names`), next to their count.
 - A planted violation now has three outcomes: caught, missed, or the proof did not finish. A proof that raises reaches no verdict, fails the run under that name with the end of its error output, and no longer stops the proofs after it. The public summary and the status page name only what raised and where; keys and tokens are removed from the error and the traceback the run keeps. An answer a proof does not expect is named with its status and text, and a proof that does not hold prints the last answers outside 2xx it got.
 
@@ -61,6 +61,7 @@ Read before upgrading, the way requests are priced changed:
 - Listing approval requests is for owners and admins; one request can also be read by the user who made the call.
 - What a refused server registration and a failed or refused tool call say names no address; the engine's log keeps it.
 - A tool's name is written the same way in the notification, the session view and the answer to a decision as in the request itself.
+- The proofs, the recording fake provider, the Codespaces demo and the commands in the README and the scripts use current models (`gpt-6-luna`, `gemini-3.8-flash`), the first two named once in `proofs/example_models.py`. The healthcheck prompt the scripts send stays on `gpt-4.1-mini`, the one model the gateway answers it for without calling a provider. The workshop keeps the models of the release it checks out.
 
 ### Upgrading
 
