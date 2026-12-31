@@ -91,6 +91,14 @@ def test_an_image_or_a_file_inside_another_part_counts_too():
     assert tokens == 1500 + proxy.IMAGE_TOKENS + proxy.FILE_TOKENS
 
 
+def test_images_a_document_holds_count_too():
+    picture = {"type": "image", "source": {"type": "url", "url": "https://example.com/a.png"}}
+    document = {"type": "document", "source": {"type": "content", "content": [picture] * 3}}
+    for parts in ([document], [{"type": "tool_result", "content": [document]}]):
+        tokens = proxy.reserved_tokens("anthropic", "m", body(parts))[0]
+        assert tokens == 1500 + 3 * proxy.IMAGE_TOKENS + proxy.FILE_TOKENS
+
+
 @pytest.mark.parametrize("parts", [
     [{"type": "tool_use", "input": {"type": "image", "note": "x" * 90_000}}],
     [{"type": "text", "text": "hi", "more": {"type": "image_url", "note": "x" * 90_000}}],

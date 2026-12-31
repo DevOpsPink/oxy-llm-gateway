@@ -526,8 +526,8 @@ def _without_image_bytes(part: dict) -> dict:
 
 
 def _count_parts(parts: list, found: dict) -> list:
-    """Content parts as they are counted by size, and the images and files among them, also in a
-    tool result's parts. Nothing deeper is read: a provider reads it as text."""
+    """Content parts as they are counted by size, and the images and files among them, also in the
+    parts a tool result or a document holds. Anything else is read by a provider as text."""
     out = []
     for part in parts:
         if isinstance(part, dict):
@@ -537,6 +537,9 @@ def _count_parts(parts: list, found: dict) -> list:
                 part = _without_image_bytes(part)
             elif kind in ("file", "document"):
                 found["files"] += 1
+                source = part.get("source")
+                if isinstance(source, dict) and isinstance(source.get("content"), list):
+                    part = {**part, "source": {**source, "content": _count_parts(source["content"], found)}}
             elif kind == "tool_result" and isinstance(part.get("content"), list):
                 part = {**part, "content": _count_parts(part["content"], found)}
         out.append(part)
