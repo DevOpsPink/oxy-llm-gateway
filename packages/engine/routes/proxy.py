@@ -1436,6 +1436,23 @@ async def log_tool_call(
         log_error_safe(log, "log_tool_call_failed", e, tool_name=name)
 
 
+def _asks_long_cache(body) -> bool:
+    """A prompt cache kept longer than the default 30 minutes, asked for the whole request or for a
+    part of it. OpenAI bills writing one at 2.5 times the input price."""
+    stack = [body]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            for key in ("prompt_cache_options", "prompt_cache_breakpoint"):
+                held = node.get(key)
+                if isinstance(held, dict) and held.get("ttl") not in (None, "30m"):
+                    return True
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    return False
+
+
 def maybe_handle_gateway_healthcheck(model: str, messages: list[dict], provider_kwargs: dict):
     """
     Short-circuit healthcheck for the Oxy Gateway.
@@ -1649,8 +1666,14 @@ async def chat_completions_proxy(
     cleaned = clean_name(model)
     model_refused = not cleaned or cleaned != model
     model = cleaned or "unknown"
-    # Only the tiers billed at or below the table's price are passed to a provider.
-    tier_refused = provider_kwargs.get("service_tier") not in (None, "auto", "default", "flex")
+    # What a provider would bill above what is counted here is not passed to it: (message, hint).
+    unbilled = None
+    if provider_kwargs.get("service_tier") not in (None, "auto", "default", "flex"):
+        unbilled = ("service_tier must be 'auto', 'default' or 'flex'.",
+                    "Leave service_tier out, or send 'default' or 'flex'. Do not retry with this value.")
+    elif _asks_long_cache(body_dict):
+        unbilled = ("A prompt cache ttl must be '30m'.",
+                    "Leave ttl out, or send '30m'. Do not retry with this value.")
     
     # Short-circuit healthcheck (no provider call). Answered by the gateway itself,
     # and audited like any other request.
@@ -1792,8 +1815,8 @@ async def chat_completions_proxy(
             agent_id=agent_id,
             session_id=session_id,
             model=model,
-            provider="blocked" if dlp_mode == "block" or model_refused or tier_refused else provider_name,
-            status="blocked" if dlp_mode == "block" or model_refused or tier_refused else "success",
+            provider="blocked" if dlp_mode == "block" or model_refused or unbilled else provider_name,
+            status="blocked" if dlp_mode == "block" or model_refused or unbilled else "success",
             threat="blocked" if dlp_mode == "block" else "detected",
             threat_type=threat_type,
             prompt_tokens=0,
@@ -1832,7 +1855,7 @@ async def chat_completions_proxy(
             "message": f"model must be a string of 1 to {MODEL_NAME_LIMIT} characters, none of them a control character.",
         }})
 
-    if tier_refused:
+    if unbilled:
         if not threat_detected:  # a finding has its row already
             await record_blocked_request(
                 key_data=key_data, model=model, messages=messages, reason="invalid_request",
@@ -1840,8 +1863,8 @@ async def chat_completions_proxy(
             )
         return JSONResponse(status_code=400, content={"error": {
             "code": "invalid_request",
-            "message": "service_tier must be 'auto', 'default' or 'flex'.",
-            "hint": "Leave service_tier out, or send 'default' or 'flex'. Do not retry with this value.",
+            "message": unbilled[0],
+            "hint": unbilled[1],
         }})
 
     # Budget reservation. Fails closed: a budget that cannot be checked is not

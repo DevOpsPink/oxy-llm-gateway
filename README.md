@@ -9,7 +9,9 @@
 
 A self-hosted LLM gateway with budgets, guardrails, DLP, kill switch, and cost analytics. Runs end-to-end on a single `docker compose up` — no cloud accounts required.
 
-> Apache 2.0, built by two co-authors as a reference implementation of an LLM gateway. The main claims below are measured in CI against a recording fake provider, and each measurement is shown the bug it exists to catch: see [Proofs](#proofs).
+Built together by **[Tatiana Mikhaleva](https://github.com/DevOpsPink)** (Docker Captain, CNCF Ambassador, AWS Community Builder, IBM Champion) and **[Vladimir Mikhalev](https://github.com/heyvaldemar)** (Docker Captain, CNCF Ambassador, IBM Champion).
+
+> Apache 2.0, a reference implementation of an LLM gateway. The main claims below are measured in CI against a recording fake provider, and each measurement is shown the bug it exists to catch: see [Proofs](#proofs).
 
 The last two badges are not typed by hand: they are CI's proofs over the last 30 days on main, rewritten after every run by [`.github/workflows/status.yml`](.github/workflows/status.yml) into the [`status`](https://github.com/heyvaldemar/oxy-llm-gateway/tree/status) branch.
 
@@ -17,7 +19,7 @@ The last two badges are not typed by hand: they are CI's proofs over the last 30
 
 A complete control plane for LLM traffic, split across:
 
-- **`packages/engine`** — FastAPI gateway exposing an OpenAI-compatible `/v1/chat/completions` endpoint with provider routing (OpenAI, Anthropic, Gemini, and any OpenAI-compatible endpoint through `OPENAI_API_BASE`), per-project budgets, response caching, DLP, kill switch, audit logs, and cost attribution. 1192 offline unit tests.
+- **`packages/engine`** — FastAPI gateway exposing an OpenAI-compatible `/v1/chat/completions` endpoint with provider routing (OpenAI, Anthropic, Gemini, and any OpenAI-compatible endpoint through `OPENAI_API_BASE`), per-project budgets, response caching, DLP, kill switch, audit logs, and cost attribution. 1200 offline unit tests.
 - **`packages/ui`** — Next.js dashboard for keys, agents, budgets, privacy modes, audit logs, billing, intelligence, and playground.
 - **`db/`** — Postgres golden schema plus a Supabase-compatibility shim so the same code runs on either a hosted Supabase project or a local self-hosted stack.
 - **`docker-compose.yml`** — the local stack: Postgres, PostgREST, GoTrue (auth), Mailpit (local mail for magic links), nginx (URL-shape adapter), Redis, the engine with six background workers, and the UI.
@@ -148,8 +150,8 @@ The same gateway code path runs against a hosted Supabase project (set `SUPABASE
 
 What the gateway does today (heuristic where noted, best-effort, no SLA); what is not wired yet is listed under [Scope and honest limitations](#scope-and-honest-limitations):
 
-- **Budgets** — a spend cap per project, reserved atomically before a request reaches a provider, from the request's size and the output limit it sets, and settled at the real cost after it (a stream that ends early, with no usage reported by the provider, is settled at no less than the amount reserved, so a client that cuts off a short answer is charged more than the answer cost); alerts at 80, 95 and 100%: by email through SendGrid when `EMAIL_ENABLED` and `SENDGRID_API_KEY` are set, and to the organization's Slack, Discord and Zapier webhooks enabled in its notification settings (tested against a recorded webhook, not a live workspace). The reservation is an estimate, not a bound. A request that sets no limit is reserved at 2,000 output tokens (4,096 for Anthropic and Gemini), and a file it carries or names at 50,000 input tokens: it can cost more than that: it can then take the project past its cap, by what the requests already in flight cost above their reservations, and the next request is refused. Agents have budget fields in the schema, but the request path enforces the project's cap only
-- **Kill switch** — best-effort stop on agent sessions, blocks further requests. An MCP tool call is checked against it when the call names its session; a tool call without `agent_session_id` is not stopped, and neither is a call already sent
+- **Budgets** — a spend cap per project, reserved atomically before a request reaches a provider, from the request's size and the output limit it sets, and settled at the real cost after it (a stream that ends early, with no usage reported by the provider, is settled at no less than the amount reserved, so a client that cuts off a short answer is charged more than the answer cost); alerts at 80, 95 and 100%: by email through SendGrid when `EMAIL_ENABLED` and `SENDGRID_API_KEY` are set, and to the organization's Slack, Discord and Zapier webhooks enabled in its notification settings (tested against a recorded webhook, not a live workspace). The reservation is an estimate, not a bound. A request that sets no limit is reserved at 2,000 output tokens (4,096 for Anthropic and Gemini), and a file it carries or names at 50,000 input tokens, so a request can cost more than its reservation. It can then take the project past its cap, by what the requests already in flight cost above their reservations, and the next request is refused. Agents have budget fields in the schema, but the request path enforces the project's cap only
+- **Kill switch** — best-effort stop on agent sessions, blocks further requests. The stop is for a session, not for the API key: the key keeps working, also for requests that name no session. To stop the agent itself, revoke its key ([kill switch](docs/agents/kill-switch.md)). An MCP tool call is checked against it when the call names its session; a tool call without `agent_session_id` is not stopped, and neither is a call already sent
 - **Tool approvals** — a tool marked `requires_approval` runs only after an owner or admin of the organization approved that exact call, and once ([design and limits](docs/adr/0001-tool-approval.md)). Decisions are made on the Approvals page of the dashboard or through the API
 - **Loop detection** — heuristic detection of repeated/stuck agent calls
 - **Response caching** — deterministic requests (`temperature` 0) cached in Redis per organization for 7 days; a hit is still recorded and charged to the budget
@@ -220,7 +222,7 @@ Every number in this table, except in a row that names its own run, comes from o
 - **Email auto-confirm is on by default** so signups work without SMTP. Disable `GOTRUE_MAILER_AUTOCONFIRM` and configure SMTP for any deployment that handles real users.
 - **A budget is the project's total spend**, not a monthly allowance: nothing resets it. The Redis counter is the ledger; the budget worker copies it to `projects.current_spend` every 60 s, and if the counter is gone from Redis it resumes from that copy: with the budget worker running, at most the last minute's spend can then be spent again.
 - **Not wired in this release.** These have code or schema in the repository but do not work end to end, and the dashboard does not offer them: accepting team invitations (`/management/team/invite/accept` answers 501; an operator adds members in `organization_members`); SSO sign-in (`/auth/sso/callback` answers 501, three database functions are missing); exporting a user's data (`/management/export-data` answers 501, its database function is missing); delivery to registered webhooks, and Slack, Discord and Zapier alerts other than the budget's; cost-spike auto-suspend (the worker reads a column that does not exist); the anomaly worker's agent budget alert (nothing adds to an agent's spend, so it never fires); scheduled deletion by the retention window; redeeming referral credits; cost attribution tags (nothing writes them); key-rotation headers; enforcing agent budgets, team-member caps and per-tool MCP limits; the usage counters of agents and their sessions (requests, tool calls, tokens, spend), which nothing adds to, so they stay at zero in the API; `allowed_roles` and `allowed_agents` on a tool or an MCP server, which are stored and which `/v1/mcp/invoke` does not read; agent templates (the engine serves no route for them); an organization's DLP mode (no setting exists, and a secret found in a request blocks it).
-- **Costs are computed, not read from the provider's bill.** The tokens a provider reports are priced from the engine's table (standard tier, read from the providers' pages on 2026-12-31) or from `MODEL_PRICES`; a model in neither counts at the dearest rate in the table. Not counted: per-call fees of search models, separate rates for audio tokens, regional and FedRAMP uplifts, and discounts (cached input counts at the full input price, `flex` at the standard price). A request asking for a `service_tier` other than `auto`, `default` or `flex` is refused.
+- **Costs are computed, not read from the provider's bill.** The tokens a provider reports are priced from the engine's table (standard tier, read from the providers' pages on 2026-12-31) or from `MODEL_PRICES`; a model in neither counts at the dearest rate in the table. Not counted: per-call fees of search models, separate rates for audio tokens, regional and FedRAMP uplifts, and discounts (cached input counts at the full input price, `flex` at the standard price). A request asking for a `service_tier` other than `auto`, `default` or `flex`, or for a prompt cache lifetime other than `30m`, is refused.
 - **Without Redis the gateway refuses what it cannot check.** A request against a budget answers 503; a request in an agent session is decided by the session's row in Postgres, or refused. Other requests are still served, a little slower (the API key is looked up in Postgres).
 
 ## Tech stack
@@ -229,7 +231,7 @@ Every number in this table, except in a row that names its own run, comes from o
 - Frontend: Next.js 16 (App Router, Turbopack), TypeScript strict, supabase-js + `@supabase/ssr`, Radix UI primitives, Tailwind
 - Data: Postgres 16, PostgREST 12, GoTrue (Supabase Auth) v2
 - Infra: docker-compose, nginx (path adapter), Caddy for TLS
-- Tests: pytest (1192 offline tests), Playwright + Vitest on the UI
+- Tests: pytest (1200 offline tests), Playwright + Vitest on the UI
 
 ## Repository layout
 
@@ -254,7 +256,7 @@ oxy/
 ## Running the tests
 
 ```bash
-make test-core          # 1192 offline unit tests, about ten seconds
+make test-core          # 1200 offline unit tests, about ten seconds
 make test-integration   # requires a running engine + live external services
 ```
 

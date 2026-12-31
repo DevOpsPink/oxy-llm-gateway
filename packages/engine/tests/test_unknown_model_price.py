@@ -104,6 +104,48 @@ def test_the_tier_the_provider_served_is_what_is_counted(gateway, monkeypatch, t
     assert Decimal(str(row["cost"])) == (Decimal("0.330000") if dearer else Decimal("0.000750"))
 
 
+def test_a_served_tier_nobody_knows_is_logged_and_counted_at_the_models_price():
+    with structlog.testing.capture_logs() as logs:
+        cost = PricingEngine.calculate_cost("gpt-4o-mini", 1000, 1000, service_tier="on_demand")
+        plain = PricingEngine.calculate_cost("gpt-4o-mini", 1000, 1000, service_tier="default")
+    assert cost == plain == Decimal("0.000750")
+    assert [entry["event"] for entry in logs] == ["served_tier_unknown"]
+
+
+def _cached(ttl):
+    part = {"type": "text", "text": "hi", "prompt_cache_breakpoint": {"mode": "explicit", "ttl": ttl}}
+    return {"messages": [{"role": "user", "content": [part]}]}
+
+
+@pytest.mark.parametrize("extra", [{"prompt_cache_options": {"ttl": "12h"}}, _cached("12h")])
+def test_a_cache_kept_longer_than_the_default_is_refused_before_the_provider(gateway, monkeypatch, extra):  # noqa: F811
+    monkeypatch.setenv("OPENAI_API_KEY", "proof-placeholder")
+    g = gateway(200, ANSWER, budget=100)
+    r = _post(g.client, "gpt-4o-mini", **extra)
+    assert r.status_code == 400 and r.json()["error"]["code"] == "invalid_request", r.text
+    assert "30m" in r.json()["error"]["hint"]
+    assert not g.upstream.calls and not g.budget.reserved
+    (row,) = g.rows
+    assert Decimal(str(row["cost"])) == 0
+
+
+@pytest.mark.parametrize("extra", [{"prompt_cache_options": {"ttl": "30m"}}, _cached("30m"),
+                                   {"prompt_cache_options": {"mode": "explicit"}}, {"prompt_cache_retention": "24h"}])
+def test_the_default_cache_lifetime_is_passed_on(gateway, monkeypatch, extra):  # noqa: F811
+    monkeypatch.setenv("OPENAI_API_KEY", "proof-placeholder")
+    g = gateway(200, ANSWER, budget=100)
+    r = _post(g.client, "gpt-4o-mini", **extra)
+    assert r.status_code == 200, r.text
+    assert len(g.upstream.calls) == 1
+
+
+def test_the_models_on_the_providers_page_have_their_own_price():
+    cost = PricingEngine.calculate_cost
+    assert cost("chat-latest", 1000, 1000) == Decimal("0.035000")
+    assert cost("gpt-5.3-codex", 1000, 1000) == Decimal("0.015750")
+    assert cost("gemini-helium", 2000, 0) == Decimal("0.003000")  # nothing is billed for writing its cache
+
+
 @pytest.mark.parametrize("tier", ["priority", "fast", "scale", "ultrafast", "something-new"])
 def test_a_tier_dearer_than_the_table_is_refused_before_the_provider(gateway, monkeypatch, tier):  # noqa: F811
     monkeypatch.setenv("OPENAI_API_KEY", "proof-placeholder")
