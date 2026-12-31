@@ -316,6 +316,8 @@ class PricingEngine:
         "gpt-5.4-pro": ("30.00", "180.00"),
         "gpt-5.4-mini": ("0.75", "4.50"),
         "gpt-5.4-nano": ("0.20", "1.25"),
+        "chat-latest": ("5.00", "30.00"),
+        "gpt-5.3-codex": ("1.75", "14.00"),
         "gpt-5.2": ("1.75", "14.00"),
         "gpt-5.2-pro": ("21.00", "168.00"),
         "gpt-5.1": ("1.25", "10.00"),
@@ -384,11 +386,12 @@ class PricingEngine:
 
     # These bill input written to the provider's cache, which they do unasked, above the input
     # price. Where the answer does not say how much was written, a prompt long enough to be
-    # written is counted whole at the write price.
+    # written is counted whole at the write price. Google bills this for Gemini 4 from 12 January
+    # 2027; until then those models are counted with that margin.
     CACHE_WRITE = {
         "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6-astra", "gpt-6.2-sol", "gpt-6.1-sol",
         "gpt-6-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra",
-        "gpt-5.6-luna", "gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen", "gemini-helium",
+        "gpt-5.6-luna", "gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen",
     }
     CACHE_WRITE_FACTOR = Decimal("1.25")
     LONG_CACHE_WRITE_FACTOR = Decimal("2")  # Anthropic's one-hour cache
@@ -396,6 +399,8 @@ class PricingEngine:
 
     # Tiers a provider may say it served a request on that cost more than the table.
     DEARER_TIERS = ("priority", "fast", "scale", "ultrafast")
+    # Tiers billed at or below it. Another server may write anything here: that is only logged.
+    PLAIN_TIERS = ("auto", "default", "standard", "flex", "batch")
 
     # Dated snapshots the providers list for a model, billed at that model's price.
     SNAPSHOTS = {
@@ -547,6 +552,8 @@ class PricingEngine:
                 prompt / million * cls.DEFAULT_PRICING["prompt_tokens_per_million"]
                 + completion / million * cls.DEFAULT_PRICING["completion_tokens_per_million"],
             )
+        elif service_tier and service_tier not in cls.PLAIN_TIERS:
+            log.warning("served_tier_unknown", model=model, service_tier=str(service_tier)[:40])
 
         # Round to 6 decimal places (sub-cent precision)
         return total_cost.quantize(Decimal("0.000001"))
