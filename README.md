@@ -17,7 +17,7 @@ The last two badges are not typed by hand: they are CI's proofs over the last 30
 
 A complete control plane for LLM traffic, split across:
 
-- **`packages/engine`** — FastAPI gateway exposing an OpenAI-compatible `/v1/chat/completions` endpoint with provider routing (OpenAI, Anthropic, Gemini, and any OpenAI-compatible endpoint through `OPENAI_API_BASE`), per-project budgets, response caching, DLP, kill switch, audit logs, and cost attribution. 1196 offline unit tests.
+- **`packages/engine`** — FastAPI gateway exposing an OpenAI-compatible `/v1/chat/completions` endpoint with provider routing (OpenAI, Anthropic, Gemini, and any OpenAI-compatible endpoint through `OPENAI_API_BASE`), per-project budgets, response caching, DLP, kill switch, audit logs, and cost attribution. 1199 offline unit tests.
 - **`packages/ui`** — Next.js dashboard for keys, agents, budgets, privacy modes, audit logs, billing, intelligence, and playground.
 - **`db/`** — Postgres golden schema plus a Supabase-compatibility shim so the same code runs on either a hosted Supabase project or a local self-hosted stack.
 - **`docker-compose.yml`** — the local stack: Postgres, PostgREST, GoTrue (auth), Mailpit (local mail for magic links), nginx (URL-shape adapter), Redis, the engine with six background workers, and the UI.
@@ -148,7 +148,7 @@ The same gateway code path runs against a hosted Supabase project (set `SUPABASE
 
 What the gateway does today (heuristic where noted, best-effort, no SLA); what is not wired yet is listed under [Scope and honest limitations](#scope-and-honest-limitations):
 
-- **Budgets** — a spend cap per project, reserved atomically before a request reaches a provider, from the request's size and the output limit it sets, and settled at the real cost after it (a stream that ends early, with no usage reported by the provider, is settled at no less than the amount reserved, so a client that cuts off a short answer is charged more than the answer cost); alerts at 80, 95 and 100%: by email through SendGrid when `EMAIL_ENABLED` and `SENDGRID_API_KEY` are set, and to the organization's Slack, Discord and Zapier webhooks enabled in its notification settings (tested against a recorded webhook, not a live workspace). A request that sets no limit is reserved at 2,000 output tokens (4,096 for Anthropic and Gemini), and a file it carries or names at 50,000 input tokens: it can cost more than that: it can then take the project past its cap, by what the requests already in flight cost above their reservations, and the next request is refused. Agents have budget fields in the schema, but the request path enforces the project's cap only
+- **Budgets** — a spend cap per project, reserved atomically before a request reaches a provider, from the request's size and the output limit it sets, and settled at the real cost after it (a stream that ends early, with no usage reported by the provider, is settled at no less than the amount reserved, so a client that cuts off a short answer is charged more than the answer cost); alerts at 80, 95 and 100%: by email through SendGrid when `EMAIL_ENABLED` and `SENDGRID_API_KEY` are set, and to the organization's Slack, Discord and Zapier webhooks enabled in its notification settings (tested against a recorded webhook, not a live workspace). The reservation is an estimate, not a bound. A request that sets no limit is reserved at 2,000 output tokens (4,096 for Anthropic and Gemini), and a file it carries or names at 50,000 input tokens: it can cost more than that: it can then take the project past its cap, by what the requests already in flight cost above their reservations, and the next request is refused. Agents have budget fields in the schema, but the request path enforces the project's cap only
 - **Kill switch** — best-effort stop on agent sessions, blocks further requests. An MCP tool call is checked against it when the call names its session; a tool call without `agent_session_id` is not stopped, and neither is a call already sent
 - **Tool approvals** — a tool marked `requires_approval` runs only after an owner or admin of the organization approved that exact call, and once ([design and limits](docs/adr/0001-tool-approval.md)). Decisions are made on the Approvals page of the dashboard or through the API
 - **Loop detection** — heuristic detection of repeated/stuck agent calls
@@ -229,7 +229,7 @@ Every number in this table, except in a row that names its own run, comes from o
 - Frontend: Next.js 16 (App Router, Turbopack), TypeScript strict, supabase-js + `@supabase/ssr`, Radix UI primitives, Tailwind
 - Data: Postgres 16, PostgREST 12, GoTrue (Supabase Auth) v2
 - Infra: docker-compose, nginx (path adapter), Caddy for TLS
-- Tests: pytest (1196 offline tests), Playwright + Vitest on the UI
+- Tests: pytest (1199 offline tests), Playwright + Vitest on the UI
 
 ## Repository layout
 
@@ -254,7 +254,7 @@ oxy/
 ## Running the tests
 
 ```bash
-make test-core          # 1196 offline unit tests, about ten seconds
+make test-core          # 1199 offline unit tests, about ten seconds
 make test-integration   # requires a running engine + live external services
 ```
 
