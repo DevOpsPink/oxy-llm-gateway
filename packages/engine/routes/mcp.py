@@ -721,11 +721,11 @@ async def register_mcp_server(
             detail=f"MCP server at {registration.server_url} timed out"
         )
     except Exception as e:
-        log.error("mcp_discovery_failed", error=str(e)[:200])
-        raise HTTPException(
-            status_code=400,
-            detail=f"Failed to discover MCP server: {str(e)[:100]}"
-        )
+        # Cleaned before it is cut: a cut can leave the start of a secret
+        cleaned = redact_value(str(e))
+        message = cleaned if isinstance(cleaned, str) else "the error's text is withheld"
+        log.error("mcp_discovery_failed", error=message[:200])
+        raise HTTPException(status_code=400, detail=f"Failed to discover MCP server: {message[:100]}")
     
     # Extract tools from manifest
     tools = mcp_manifest.get("tools", [])

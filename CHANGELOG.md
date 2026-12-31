@@ -4,14 +4,6 @@
 
 A tool that needs approval now runs: once, for the exact call a person approved. Design and limits: `docs/adr/0001-tool-approval.md`.
 
-Read before upgrading, the way requests are priced changed:
-- The budget reserves from a request's size and the output limit it sets (`max_tokens`, `max_completion_tokens`, times `n`), not only from the number of messages: a long prompt, a large limit or an image can now be refused with 402 where it was admitted before. The input is never reserved below the old estimate. An image is reserved at 10,000 tokens (50,000 for `gpt-4o-mini`) and a file or document at 50,000 on top of its bytes, whatever they hold. A request that sets no limit is reserved at 2,000 output tokens (4,096 for Anthropic and Gemini) and can cost more than was reserved.
-- A model the price table does not know counts at the dearest input and output rates in the table (before: $10 and $30 per million). If `OPENAI_API_BASE` points at another provider, give your models their prices in `MODEL_PRICES`, for example `MODEL_PRICES=my-model=1.25/10`; the engine logs `unknown_model_pricing` once for each model that has none. Local models are priced as before.
-- A request with a `service_tier` other than `auto`, `default` or `flex` is refused with 400. An answer the provider says it served on a dearer tier counts at the dearest rates.
-- A request asking for a prompt cache lifetime other than `30m` (`ttl: "12h"`, for the request or for a part of it) is refused with 400: OpenAI bills writing such a cache at 2.5 times the input price, which is not counted.
-- The table has the providers' current models and their prices, read on 2026-12-31. `gpt-4o` is now $2.50 and $10 per million (was $5 and $15) and `claude-opus-4-6` $5 and $25 (was $15 and $75).
-- Token counts follow what the providers bill: Gemini thinking and tool-use tokens, Anthropic cache reads and writes, also in streams, and input written to a provider's cache above the input price.
-
 ### Added
 - A call to a tool that needs approval (`requires_approval` on the tool or its MCP server) answers 202 with an `approval_id`. Once an owner or admin of the organization approves it (`POST /v1/mcp/approvals/{id}`), the same `/v1/mcp/invoke` answers 200 and the tool gets the call. A changed parameter, a second use, a rejection or an expiry sends nothing.
 - The dashboard lists the requests at `/dashboard/approvals` and shows each exact call with the decision and what became of it.
@@ -19,24 +11,9 @@ Read before upgrading, the way requests are priced changed:
 - A request waits 1 hour; an approval has to be used within 10 minutes; a rejection holds for 1 hour; a session holds at most 20 waiting requests (429).
 - The tool call log has a row for a call that was sent or refused; the row of an approved call is written before it is sent and names who approved it. A session's view lists `approvals` and `tool_calls` apart.
 - A database trigger records every change of an approval requirement, also one made around the engine.
-- A new proof, `approval`, makes 17 proofs; 19 new planted violations make 61. The `cachemode` proof and its planted violation make 18 and 62. The `budget` proof also sends a request too large for its budget, and a planted violation that ignores the request's size makes 63. 1257 offline engine tests.
-- `status.json` names the secret types the DLP proof sent (`dlp.secret_type_names`), next to their count.
-- A planted violation now has three outcomes: caught, missed, or the proof did not finish. A proof that raises reaches no verdict, fails the run under that name with the end of its error output, and no longer stops the proofs after it. The public summary and the status page name only what raised and where; keys and tokens are removed from the error and the traceback the run keeps. An answer a proof does not expect is named with its status and text, and a proof that does not hold prints the last answers outside 2xx it got.
+- A new proof, `approval`, makes 18 proofs, and its 15 planted violations make 63. 1261 offline engine tests.
 
 ### Fixed
-- If you run your own models: a streamed request to vLLM, Docker Model Runner or a `local/` server now keeps your `max_tokens` and `temperature`, and one to Ollama your `tool_choice`, as a request without streaming did. Before, the server never got them and used its own settings, so streamed answers can now be shorter than they were, and can differ.
-- A streamed answer from OpenAI is costed from the tokens the provider reports, reasoning tokens included: the gateway asks for them (`stream_options.include_usage`) and keeps the extra chunk from a client that did not ask for it with `include_usage: true` (any other value is replaced with `true`). Before, the cost was estimated from the visible text. A server set with `OPENAI_API_BASE` that refuses the field is asked again without it, and a stream that reports no usage is estimated as before and logged (`stream_usage_missing`).
-- A stopped session's `410 session_terminated` carries a hint, at `/v1/chat/completions` and for tool calls: it was stopped, do not retry or open a new session, contact the operator. The message no longer tells the caller to create a new session.
-- The response cache follows the privacy mode. In `zero_prompt_logging` nothing is written to it and nothing is served from it, also when the organization's mode cannot be read. In `metadata_only` (the default) and `debug_full` it works as before. Entries made earlier expire on their own within 7 days; to delete them at once: `docker compose exec redis sh -c 'export REDISCLI_AUTH="$REDIS_PASSWORD"; redis-cli --scan --pattern "response_cache:*" | xargs -r redis-cli del; redis-cli bgrewriteaof; redis-cli bgsave schedule'`.
-- A request refused by the per-minute limit has its `request_logs` row.
-- A request's model name is checked before the request is processed (a string of 1 to 512 characters without control characters, otherwise 400 `invalid_request`), and the audit row is written whatever the name is. The name of a tool a model's answer calls is checked for secrets like its arguments; the tool call log and the engine log keep it redacted, or a fixed label for a name with control characters, a very long one, or one where a finding is left after redaction.
-- A tool call's arguments are searched with their JSON escapes read, whether or not they parse; arguments that do not parse and hold a secret are withheld. The log of a flagged call is given the cleaned arguments.
-- A streamed request to an Ollama server that cannot be reached is recorded as an error, and the client receives the same stream error as for other providers.
-- A streamed answer from a local model (`ollama/`, `vllm/`, `docker/`, `local/`) reaches the client: each server-sent event ends with a blank line, which is what clients read them by.
-- The arguments of a streamed answer's tool calls are scanned and a finding is recorded, as for its text; each choice's text is read on its own. In an agent session a flagged call is also entered in `tool_call_logs`, without its arguments.
-- A streamed request has its `request_logs` row and its reservation settled however the stream ends. A stream that ends early, with no usage reported by the provider, is counted at no less than the amount reserved for it, so a client that cuts off a short answer is charged more than the answer cost.
-- The audit row of a request refused before its body is parsed reads at most 1 MiB of it and keeps at most 512 characters of the model name.
-- `RATE_LIMIT_PER_MINUTE` in the engine's environment is read, as `DEPLOY.md` and `ENV.example` describe it.
 - A tool's `usage_count` moves when its tool is called. The request to count it was never sent, and the error was dropped.
 - The dashboard can create an agent. The form sent no `project_id`, so the engine refused every submission. It now has two steps with only the fields the engine acts on, says what limits an agent, and names the field an error is about.
 - The buttons on the agents page work. Pause, resume, stop a session, stop all sessions and delete were refused by the engine, and "Create Your First Agent" on an empty list did nothing.
@@ -59,9 +36,7 @@ Read before upgrading, the way requests are priced changed:
 - Delete Account is refused with 409, and removes nothing, while the organization has other members or another organization holds records in the account's name, such as projects, keys, agents, invitations, or entries in its logs and approvals. The answer lists what holds it.
 - A call that needs approval names a running agent session (`agent_session_id`); without one it is refused with 403. A call whose parameters the secret scan flags, or larger than 64 KB, is refused and not queued.
 - Listing approval requests is for owners and admins; one request can also be read by the user who made the call.
-- What a refused server registration and a failed or refused tool call say names no address; the engine's log keeps it.
 - A tool's name is written the same way in the notification, the session view and the answer to a decision as in the request itself.
-- The proofs, the recording fake provider, the Codespaces demo and the commands in the README and the scripts use current models (`gpt-6-luna`, `gemini-3.8-flash`), the first two named once in `proofs/example_models.py`. The healthcheck prompt the scripts send stays on `gpt-4.1-mini`, the one model the gateway answers it for without calling a provider. The workshop keeps the models of the release it checks out.
 
 ### Upgrading
 
@@ -76,7 +51,59 @@ docker compose up -d --build
 
 The script adds columns to `tool_approvals`, three functions and two triggers, takes the browser roles' write access to that table away, and can run twice. On a database you do not run yourself, such as a hosted Supabase project, run it in its SQL editor as the owner role. A request that was waiting when you upgrade runs nothing: the agent calls again. An agent that calls such a tool needs its own account with the `developer` role, so a single operator needs two accounts.
 
-`ENV.example` up to 1.1.11 carried `RATE_LIMIT_PER_MINUTE=60`, and the engine did not read it. It does now. If your `packages/engine/.env` was copied from that file and `ENVIRONMENT` is not `production`, the limit per key becomes 60 a minute instead of 6000: remove the line to keep 6000.
+## [1.1.12] - 2026-12-31
+
+Security fixes: a secret in the arguments of a model's tool call could still reach the caller, and the response cache did not follow the organization's privacy mode. Upgrade recommended. 1.1.11 and earlier are affected. The release also fixes streamed answers from local models, makes the audit log keep a row in more cases, and changes how requests are priced and how much the budget reserves.
+
+Read before upgrading, the way requests are priced changed:
+- The budget reserves from a request's size and the output limit it sets (`max_tokens`, `max_completion_tokens`, times `n`), not only from the number of messages: a long prompt, a large limit or an image can now be refused with 402 where it was admitted before. The input is never reserved below the old estimate. An image is reserved at 10,000 tokens (50,000 for `gpt-4o-mini`) and a file or document at 50,000 on top of its bytes, whatever they hold. A request that sets no limit is reserved at 2,000 output tokens (4,096 for Anthropic and Gemini) and can cost more than was reserved.
+- A model the price table does not know counts at the dearest input and output rates in the table (before: $10 and $30 per million). If `OPENAI_API_BASE` points at another provider, give your models their prices in `MODEL_PRICES`, for example `MODEL_PRICES=my-model=1.25/10`; the engine logs `unknown_model_pricing` once for each model that has none. Local models are priced as before.
+- A request with a `service_tier` other than `auto`, `default` or `flex` is refused with 400. An answer the provider says it served on a dearer tier counts at the dearest rates.
+- A request asking for a prompt cache lifetime other than `30m` (`ttl: "12h"`, for the request or for a part of it) is refused with 400: OpenAI bills writing such a cache at 2.5 times the input price, which is not counted.
+- The table has the providers' current models and their prices, read on 2026-12-31. `gpt-4o` is now $2.50 and $10 per million (was $5 and $15) and `claude-opus-4-6` $5 and $25 (was $15 and $75).
+- Token counts follow what the providers bill: Gemini thinking and tool-use tokens, Anthropic cache reads and writes, also in streams, and input written to a provider's cache above the input price.
+
+### Security
+- A tool call's arguments are searched with their JSON escapes read, whether or not they parse; arguments that do not parse and hold a secret are withheld. The log of a flagged call is given the cleaned arguments.
+- The arguments of a streamed answer's tool calls are scanned and a finding is recorded, as for its text; each choice's text is read on its own. In an agent session a flagged call is also entered in `tool_call_logs`, without its arguments.
+- The name of a tool a model's answer calls is checked for secrets like its arguments; the tool call log and the engine log keep it redacted, or a fixed label for a name with control characters, a very long one, or one where a finding is left after redaction.
+- The response cache, which keeps whole answers, follows the privacy mode. In `zero_prompt_logging` nothing is written to it and nothing is served from it, also when the organization's mode cannot be read. In `metadata_only` (the default) and `debug_full` it works as before. Up to 1.1.11 the mode was not looked at.
+- Up to 1.1.11 the answer to a failed MCP tool call could carry the server's URL and the error's text as it came, and a refused address was named to the caller. The answer now says only that the server cannot be reached or that the address is not allowed, secrets found in an error's text are replaced, also when registering a server fails, and the address stays in the engine's log. The organization's members still see a server's URL where the MCP routes list servers and tools.
+
+### Fixed
+- A tool call that fails, and one a high-risk tool refuses for a secret in its parameters, is recorded in `tool_call_logs`. Up to 1.1.11 neither left a row: the route raised, and FastAPI dropped the write.
+- A request refused by the per-minute limit has its `request_logs` row.
+- A streamed request has its `request_logs` row and its reservation settled however the stream ends. A stream that ends early, with no usage reported by the provider, is counted at no less than the amount reserved for it, so a client that cuts off a short answer is charged more than the answer cost.
+- A streamed answer from a local model (`ollama/`, `vllm/`, `docker/`, `local/`) reaches the client: each server-sent event ends with a blank line, which is what clients read them by.
+- A streamed request to an Ollama server that cannot be reached is recorded as an error, and the client receives the same stream error as for other providers.
+- A request's model name is checked before the request is processed (a string of 1 to 512 characters without control characters, otherwise 400 `invalid_request`), and the audit row is written whatever the name is.
+- The audit row of a request refused before its body is parsed reads at most 1 MiB of it and keeps at most 512 characters of the model name.
+- `RATE_LIMIT_PER_MINUTE` in the engine's environment is read, as `DEPLOY.md` and `ENV.example` describe it.
+- A stopped session's `410 session_terminated` carries a hint, at `/v1/chat/completions` and for tool calls: it was stopped, do not retry or open a new session, contact the operator. The message no longer tells the caller to create a new session.
+- If you run your own models: a streamed request to vLLM, Docker Model Runner or a `local/` server now keeps your `max_tokens` and `temperature`, and one to Ollama your `tool_choice`, as a request without streaming did. Before, the server never got them and used its own settings, so streamed answers can now be shorter than they were, and can differ.
+- A streamed answer from OpenAI is costed from the tokens the provider reports, reasoning tokens included: the gateway asks for them (`stream_options.include_usage`) and keeps the extra chunk from a client that did not ask for it with `include_usage: true` (any other value is replaced with `true`). Before, the cost was estimated from the visible text. A server set with `OPENAI_API_BASE` that refuses the field is asked again without it, and a stream that reports no usage is estimated as before and logged (`stream_usage_missing`).
+
+### Added
+- Proofs of the per-minute limit, of a stream cut short, of the arguments of a streamed tool call, of a model's name and of the response cache under the privacy mode.
+- The `budget` proof also sends a request too large for its budget, and a planted violation ignores the request's size.
+- 48 planted violations, up from 42. Every proof held and every violation was caught in [CI run 53009109816](https://github.com/heyvaldemar/oxy-llm-gateway/actions/runs/53009109816), and the README's proofs table now has that run's numbers.
+- `status.json` names the secret types the DLP proof sent (`dlp.secret_type_names`), next to their count.
+- 1172 offline engine tests.
+- A planted violation now has three outcomes: caught, missed, or the proof did not finish. A proof that raises reaches no verdict, fails the run under that name with the end of its error output, and no longer stops the proofs after it. The public summary and the status page name only what raised and where; keys and tokens are removed from the error and the traceback the run keeps. An answer a proof does not expect is named with its status and text, and a proof that does not hold prints the last answers outside 2xx it got.
+- The proofs, the recording fake provider, the Codespaces demo and the commands in the README and the scripts use current models (`gpt-6-luna`, `gemini-3.8-flash`), the first two named once in `proofs/example_models.py`. The healthcheck prompt the scripts send stays on `gpt-4.1-mini`, the one model the gateway answers it for without calling a provider. The workshop keeps the models of the release it checks out.
+
+### Not covered
+- A streamed answer is still not checked before it reaches the caller: what is found in it is only recorded.
+- The kill switch stops an agent session, not an API key: the key keeps working, also for requests that name no session. To stop the agent itself, revoke its key.
+
+### Upgrading
+- No database change. One new optional setting, `MODEL_PRICES`. Upgrade with `docker compose up -d --build` (production: `docker compose -f docker-compose.prod.yml up -d --build`).
+- Treat a secret that a model put into a tool call before the upgrade as seen by the caller, and rotate it.
+- Tool calls that failed before the upgrade have no row in `tool_call_logs`, so none holds their error's text. The engine's log has them as `tool_invocation_url_refused`, `tool_invocation_connect_failed`, `tool_invocation_timeout`, `tool_invocation_http_error` and `tool_invocation_failed`. Calls refused for a secret in their parameters left no row either; they are there as `dlp_tool_input_threat`.
+- Answers cached before the upgrade expire on their own within 7 days, and `zero_prompt_logging` no longer serves them. To delete them at once (production: add `-f docker-compose.prod.yml` after `docker compose`): `docker compose exec redis sh -c 'export REDISCLI_AUTH="$REDIS_PASSWORD"; redis-cli --scan --pattern "response_cache:*" | xargs -r redis-cli del; redis-cli bgrewriteaof; redis-cli bgsave schedule'`.
+- `request_logs.status` has a new value, `interrupted`, for a streamed answer that ended before its end. Its `threat_type` then says why (`client_disconnected`, `session_killed` or `kill_switch_unavailable`), unless it already names a finding. Reports that group by `status` will see it.
+- `ENV.example` up to 1.1.11 carried `RATE_LIMIT_PER_MINUTE=60`, and the engine did not read it. It does now. If your `packages/engine/.env` was copied from that file and `ENVIRONMENT` is not `production`, the limit per key becomes 60 a minute instead of 6000: remove the line to keep 6000. Any other value written there takes effect as well, in production too.
+- A request whose model name holds a control character or is longer than 512 characters is now refused with 400.
 
 ## [1.1.11] - 2026-12-29
 
