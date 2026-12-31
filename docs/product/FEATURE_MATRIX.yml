@@ -89,9 +89,9 @@
     present: true
     sections: ["Features", "FAQ"]
     copy_snippet: "Catch infinite loops & stuck agents. Auto-alert or pause."
-  status: ga
+  status: planned
   product_contract:
-    summary: "Heuristic loop detection per agent: N identical prompts in M seconds (normalized prompt hash from request_logs). Actions: log/alert; optional auto-suspend using agent status (shared with budgets/kill-switch)."
+    summary: "Not wired in this release: the anomaly worker starts without a database client and skips every cycle. As written, heuristic loop detection per agent: N identical prompts in M seconds (normalized prompt hash from request_logs). Actions: log/alert; optional auto-suspend using agent status (shared with budgets/kill-switch)."
     scope: ["agents", "workers"]
     guarantees: []
   code_refs:
@@ -283,8 +283,8 @@
           description: "Extends retention per policy; no fixed SLA."
     behavior:
       - "Stores request metadata (model/provider/tokens/cost/latency/status/cache/threat flags/cost_tags); snapshots follow privacy mode."
-      - "Exports via GET /v1/exports/requests.csv; snapshots null when disallowed."
-      - "Retention worker deletes rows older than org window; clamped to safe bounds."
+      - "Exports via GET /v1/exports/requests.csv; metadata columns only, no prompt or response text."
+      - "The retention window is stored; no job in the shipped stack deletes rows."
     limitations:
       - "Best-effort technical/audit logging; not a compliance guarantee."
       - "Does not store prompts when privacy mode forbids it; debug_full gated by env flag."
@@ -891,9 +891,9 @@
       fields:
         - key: retention_days
           type: integer
-          description: "Extended retention cap for orgs with add-on; enforced by retention worker."
+          description: "Extended retention cap for orgs with add-on; read by the retention job, which is not scheduled."
     behavior:
-      - "When add-on active, retention worker uses extended window (policy-bound)."
+      - "When add-on active, the retention job would use the extended window; the job is not scheduled."
       - "Privacy modes still control stored fields."
     limitations:
       - "No promise of specific multi-year term; depends on configured window."
