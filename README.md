@@ -17,7 +17,7 @@ The last two badges are not typed by hand: they are CI's proofs over the last 30
 
 A complete control plane for LLM traffic, split across:
 
-- **`packages/engine`** — FastAPI gateway exposing an OpenAI-compatible `/v1/chat/completions` endpoint with provider routing (OpenAI, Anthropic, Gemini, and any OpenAI-compatible endpoint through `OPENAI_API_BASE`), per-project budgets, response caching, DLP, kill switch, audit logs, and cost attribution. 1158 offline unit tests.
+- **`packages/engine`** — FastAPI gateway exposing an OpenAI-compatible `/v1/chat/completions` endpoint with provider routing (OpenAI, Anthropic, Gemini, and any OpenAI-compatible endpoint through `OPENAI_API_BASE`), per-project budgets, response caching, DLP, kill switch, audit logs, and cost attribution. 1166 offline unit tests.
 - **`packages/ui`** — Next.js dashboard for keys, agents, budgets, privacy modes, audit logs, billing, intelligence, and playground.
 - **`db/`** — Postgres golden schema plus a Supabase-compatibility shim so the same code runs on either a hosted Supabase project or a local self-hosted stack.
 - **`docker-compose.yml`** — the local stack: Postgres, PostgREST, GoTrue (auth), Mailpit (local mail for magic links), nginx (URL-shape adapter), Redis, the engine with six background workers, and the UI.
@@ -220,7 +220,7 @@ Every number in this table, except in a row that names its own run, comes from o
 - **Email auto-confirm is on by default** so signups work without SMTP. Disable `GOTRUE_MAILER_AUTOCONFIRM` and configure SMTP for any deployment that handles real users.
 - **A budget is the project's total spend**, not a monthly allowance: nothing resets it. The Redis counter is the ledger; the budget worker copies it to `projects.current_spend` every 60 s, and if the counter is gone from Redis it resumes from that copy: with the budget worker running, at most the last minute's spend can then be spent again.
 - **Not wired in this release.** These have code or schema in the repository but do not work end to end, and the dashboard does not offer them: accepting team invitations (`/management/team/invite/accept` answers 501; an operator adds members in `organization_members`); SSO sign-in (`/auth/sso/callback` answers 501, three database functions are missing); exporting a user's data (`/management/export-data` answers 501, its database function is missing); delivery to registered webhooks, and Slack, Discord and Zapier alerts other than the budget's; cost-spike auto-suspend (the worker reads a column that does not exist); the anomaly worker's agent budget alert (nothing adds to an agent's spend, so it never fires); scheduled deletion by the retention window; redeeming referral credits; cost attribution tags (nothing writes them); key-rotation headers; enforcing agent budgets, team-member caps and per-tool MCP limits; the usage counters of agents and their sessions (requests, tool calls, tokens, spend), which nothing adds to, so they stay at zero in the API; `allowed_roles` and `allowed_agents` on a tool or an MCP server, which are stored and which `/v1/mcp/invoke` does not read; agent templates (the engine serves no route for them); an organization's DLP mode (no setting exists, and a secret found in a request blocks it).
-- **Costs are computed, not read from the provider's bill.** The tokens a provider reports are priced from the engine's table (standard tier, read from the providers' pages on 2026-12-31) or from `MODEL_PRICES`; a model in neither counts at the dearest rate in the table. Not counted: per-call fees of search models, separate rates for audio tokens, regional and FedRAMP uplifts, and discounts (cached input counts at the full input price, `flex` at the standard price). A request asking for a `service_tier` other than `auto`, `default` or `flex` is refused.
+- **Costs are computed, not read from the provider's bill.** The tokens a provider reports are priced from the engine's table (standard tier, read from the providers' pages on 2026-12-31) or from `MODEL_PRICES`; a model in neither counts at the dearest rate in the table. Not counted: per-call fees of search models, separate rates for audio tokens, regional and FedRAMP uplifts, and discounts (cached input counts at the full input price, `flex` at the standard price). A request asking for a `service_tier` other than `auto`, `default` or `flex`, or for a prompt cache lifetime other than `30m`, is refused.
 - **Without Redis the gateway refuses what it cannot check.** A request against a budget answers 503; a request in an agent session is decided by the session's row in Postgres, or refused. Other requests are still served, a little slower (the API key is looked up in Postgres).
 
 ## Tech stack
@@ -229,7 +229,7 @@ Every number in this table, except in a row that names its own run, comes from o
 - Frontend: Next.js 16 (App Router, Turbopack), TypeScript strict, supabase-js + `@supabase/ssr`, Radix UI primitives, Tailwind
 - Data: Postgres 16, PostgREST 12, GoTrue (Supabase Auth) v2
 - Infra: docker-compose, nginx (path adapter), Caddy for TLS
-- Tests: pytest (1158 offline tests), Playwright + Vitest on the UI
+- Tests: pytest (1166 offline tests), Playwright + Vitest on the UI
 
 ## Repository layout
 
@@ -254,7 +254,7 @@ oxy/
 ## Running the tests
 
 ```bash
-make test-core          # 1158 offline unit tests, about ten seconds
+make test-core          # 1166 offline unit tests, about ten seconds
 make test-integration   # requires a running engine + live external services
 ```
 
