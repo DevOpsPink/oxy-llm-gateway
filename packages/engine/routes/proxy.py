@@ -513,19 +513,34 @@ def _asked(value) -> int:
     return min(number, 10_000_000) if number > 0 else 0
 
 
-def _without_images(node, found: dict):
-    """`node` with each image part taken out, the images and files in it counted at any depth."""
-    if isinstance(node, list):
-        return [_without_images(item, found) for item in node]
-    if not isinstance(node, dict):
-        return node
-    kind = node.get("type")
-    if kind in IMAGE_PARTS:
-        found["images"] += 1
-        return None
-    if kind in ("file", "document"):
-        found["files"] += 1
-    return {key: _without_images(value, found) for key, value in node.items()}
+def _without_image_bytes(part: dict) -> dict:
+    """An image part with the image itself taken out and everything else left to be counted."""
+    held, source = part.get("image_url"), part.get("source")
+    if isinstance(held, str) and held.startswith("data:"):
+        return {**part, "image_url": ""}
+    if isinstance(held, dict) and str(held.get("url", "")).startswith("data:"):
+        return {**part, "image_url": {**held, "url": ""}}
+    if isinstance(source, dict) and source.get("type") == "base64":
+        return {**part, "source": {**source, "data": ""}}
+    return part
+
+
+def _count_parts(parts: list, found: dict) -> list:
+    """Content parts as they are counted by size, and the images and files among them, also in a
+    tool result's parts. Nothing deeper is read: a provider reads it as text."""
+    out = []
+    for part in parts:
+        if isinstance(part, dict):
+            kind = part.get("type")
+            if kind in IMAGE_PARTS:
+                found["images"] += 1
+                part = _without_image_bytes(part)
+            elif kind in ("file", "document"):
+                found["files"] += 1
+            elif kind == "tool_result" and isinstance(part.get("content"), list):
+                part = {**part, "content": _count_parts(part["content"], found)}
+        out.append(part)
+    return out
 
 
 def reserved_tokens(provider: str, model: str, body: dict) -> tuple:
@@ -535,7 +550,7 @@ def reserved_tokens(provider: str, model: str, body: dict) -> tuple:
     found, messages = {"images": 0, "files": 0}, []
     for message in body.get("messages") or []:
         if isinstance(message, dict) and isinstance(message.get("content"), list):
-            message = {**message, "content": _without_images(message["content"], found)}
+            message = {**message, "content": _count_parts(message["content"], found)}
         messages.append(message)
     sent = [messages] + [body[k] for k in ("tools", "functions", "response_format") if body.get(k)]
     size = sum(len(json.dumps(part, ensure_ascii=False).encode("utf-8", "replace")) for part in sent)

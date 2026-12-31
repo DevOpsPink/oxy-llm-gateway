@@ -91,6 +91,15 @@ def test_an_image_or_a_file_inside_another_part_counts_too():
     assert tokens == 1500 + proxy.IMAGE_TOKENS + proxy.FILE_TOKENS
 
 
+@pytest.mark.parametrize("parts", [
+    [{"type": "tool_use", "input": {"type": "image", "note": "x" * 90_000}}],
+    [{"type": "text", "text": "hi", "more": {"type": "image_url", "note": "x" * 90_000}}],
+    [{"type": "image_url", "image_url": {"url": "https://example.com/a.png"}, "note": "x" * 90_000}],
+])
+def test_text_beside_or_under_an_image_type_is_still_counted(parts):
+    assert proxy.reserved_tokens("anthropic", "m", body(parts))[0] >= 30_000
+
+
 @pytest.mark.parametrize("provider, extra, output", [
     ("openai", {}, 2000),
     ("openai", {"max_tokens": 10}, 10),
