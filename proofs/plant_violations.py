@@ -17,6 +17,7 @@ stderr. A plant whose bug is meant to stop a proof at one step says so, with
   budget        reservation becomes read, wait, write (not atomic)
   budget_ledger the old ledger: the budget worker moves the spend counter out of
                 Redis each cycle and a missing counter reads as zero
+  budget_size   the reservation ignores the request's size and its output limit
   dlp           the DLP scan reports nothing
   dlp_email     the email pattern is the unbounded one again (quadratic on '%' * n)
   dlp_jwt       the JWT pattern may start inside a base64url run again ('eyJ' * n)
@@ -205,6 +206,12 @@ PLANTS = {
                    "                        spend = await redis_client.getdel(key)  # PLANTED VIOLATION\n"),
                   ("core/budget.py", SEED_CHECK, "-- PLANTED VIOLATION: a missing counter reads as zero\n")],
         "restart": ["engine", "worker-budget"],
+    },
+    "budget_size": {
+        "proof": "budget", "run": "budget",
+        "edits": [("routes/proxy.py",
+                   "    input_tokens, output_tokens = reserved_tokens(provider, model, body)\n",
+                   "    input_tokens, output_tokens = 1500, 2000  # PLANTED VIOLATION: the request's size is ignored\n")],
     },
     "dlp": {
         "proof": "dlp", "run": "dlp",
